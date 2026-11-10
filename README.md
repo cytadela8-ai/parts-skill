@@ -1,11 +1,14 @@
-# TME Parts Desk
+# TME & JLCPCB Parts Desk
 
 A local Python application for sourcing and reviewing KiCad BOM components through a browser.
+Search TME or the public JLCPCB assembly catalogue from the same BOM.
 Python controls each row's search, validation, persistence, and spending. You choose what runs.
 
 ## Start
 
-Requires Python 3.13+ and uv. Copy `.env.example` to `.env` and fill in your credentials:
+Requires Python 3.13+ and uv. Copy `.env.example` to `.env` and fill in your credentials.
+JLCPCB search needs no JLCPCB login or API approval; TME credentials are needed only for TME.
+Both suppliers use `OPENROUTER_KEY` for agent search and validation:
 
 ```dotenv
 APP_TOKEN=your_tme_app_token
@@ -34,8 +37,8 @@ all interfaces. Mutation-origin checks remain active. Keys remain on the server.
    UTF-8 BOM, comma/semicolon/tab delimiters, grouped references and custom columns are supported.
    Include symbol name, description, ratings, MPN, and other KiCad properties as extra columns:
    agents receive these properties. Properties absent from CSV cannot be recovered from KiCad.
-2. Select rows using checkboxes, Shift-click ranges, or **Select all filtered**. Sorting preserves
-   selected IDs. Choose **Search TME**, **Validate selections**, or **Search then validate**.
+2. Choose **TME** or **JLCPCB assembly** using the large supplier select. Select rows using checkboxes, Shift-click ranges, or **Select all filtered**. Sorting preserves
+   selected IDs. Choose **Search TME / JLCPCB**, **Validate selections**, or **Search then validate**.
 3. Preview the selected references and spend allowance, then run. Search skips protected manual,
    approved, substituted, and not-needed rows. Validation can assess manually selected components.
    **Allow automated replacement** explicitly removes that protection. Not-needed rows remain excluded.
@@ -157,3 +160,53 @@ Run preview lists an action and reason for every selected row. Search-only skips
 selections. Search then validate validates protected selections in place and searches the rest.
 Not-needed rows remain excluded. Runs retain skipped rows and show their reasons separately
 from processed and failed rows; the allowance defaults to the number of rows that will run.
+
+## JLCPCB assembly
+
+JLCPCB uses its public website JSON search endpoints. No JLCPCB credentials or browser session
+are required. These endpoints are undocumented and can change; supplier failures are surfaced
+instead of being reported as no stock. The existing OpenRouter model and spend limits are shared.
+
+The search targets **in-stock Economic PCBA** parts only. Preorder, consignment, unknown stock,
+insufficient orderable inventory, unknown library types, and missing assembly prices are excluded.
+Both the displayed stock and available order quantity must cover the MOQ-adjusted final count.
+Validation, replacements, quantity changes, approval, and order export check current availability.
+Order export combines quantities when several rows use the same C-number before checking stock.
+
+Search first considers **Basic** and **preferred Extended** (called **Promotional Extended** on
+JLCPCB's website). Ordinary **Extended** parts are considered only if that first group has no
+technically eligible candidate. Known requirement conflicts are rejected in both groups; missing
+technical evidence remains visible for review. Searches remain bounded, not exhaustive.
+
+JLCPCB prices stay in **USD**. Ordinary Extended parts add **$3.07 per distinct C-number**, once
+per order, to the component line estimate. Basic/preferred Extended have no loading fee in this
+Economic PCBA policy. The review shows unit price, component subtotal, loading fee, and line total.
+CSV exports allocate the loading fee to the first needed occurrence of a repeated C-number.
+These estimates do not include placement fees, shipping, tax, or a final assembly attrition quote.
+Final counts remain editable independently for each supplier; the BOM spare-count default is retained.
+
+Selections, approvals, not-needed flags, quantities, evidence, runs, caches, and inference costs
+are independent per supplier. Editing shared BOM requirements (for example Value or Footprint)
+invalidates both suppliers' validation and review; changing a supplier's count does not affect its
+peer. Switching supplier never reroutes a running job. Existing databases gain empty JLCPCB states
+while preserving TME row IDs, selections, history, and review.
+
+**Export CSV** always includes both suppliers for each original BOM row. Existing TME column
+names are retained; every JLCPCB result uses a distinct prefix:
+
+| TME column | JLCPCB column |
+| --- | --- |
+| TME Symbol | JLCPCB Part Number |
+| TME Match Status | JLCPCB Match Status |
+| Selection Origin | JLCPCB Selection Origin |
+| Final Item Count | JLCPCB Final Item Count |
+| Validation Confidence | JLCPCB Validation Confidence |
+| Unit Price PLN | JLCPCB Unit Price USD |
+| Line Total PLN | JLCPCB Line Total USD |
+| Order Qty | JLCPCB Order Qty |
+
+Additional JLCPCB columns include Library Type, Parts Total USD, Loading Fee USD, Stock Qty,
+Available Qty, Excess Qty, URL, Manufacturer Part Number, and Validation Uncertainty, all prefixed
+with `JLCPCB `. Reimport restores both suppliers' selection provenance and statuses. CSVs do not
+restore downloaded API evidence; database backups preserve it. **Basket CSV** exports only the
+currently selected supplier and requires approval for every needed row.

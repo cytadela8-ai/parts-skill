@@ -79,7 +79,7 @@ def compare_value(fields: dict, product: dict) -> dict:
                     "actual": str(actual),
                     "relative_difference": float(delta),
                 }
-    return {"outcome": "unknown", "reason": f"TME does not expose {category}."}
+    return {"outcome": "unknown", "reason": f"Supplier does not expose {category}."}
 
 
 def shortlist_candidates(fields: dict, candidates: list[dict]) -> list[dict]:
@@ -94,7 +94,8 @@ def shortlist_candidates(fields: dict, candidates: list[dict]) -> list[dict]:
             {"pass": 0, "unknown": 2, "fail": 3}[product["numeric_requirement"]["outcome"]],
             product["numeric_requirement"].get("relative_difference", 0),
             not product.get("footprint_match", False),
-            product.get("line_total_pln", 0),
+            product.get("preference_rank", 0),
+            product.get("line_total", product.get("line_total_pln", 0)),
             product["symbol"],
         ),
     )

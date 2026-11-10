@@ -46,3 +46,44 @@ Real-data evaluation and fixes are documented in docs/evaluation/README.md. Para
 models are keyed by their actual names; raw API records remain unchanged. Candidate IDs prevent
 part-number transcription errors. Original manual provenance is persisted in evidence and the
 Selection Origin export column. Schema repair and 429 retries are bounded and cost-accounted.
+
+## Supplier boundary
+
+`suppliers.py` defines the search/detail protocol. `sourcing.py` owns category selection, real
+facet value resolution, requirement enforcement, recovery, and eligible-candidate groups for
+both suppliers. Adapters encode supplier-specific filters; shared code never emits TME parameter
+IDs or JLCPCB request fields. `procedures.py` shares model selection, validation, evidence audits,
+and spend accounting. `jlcpcb.py` owns public HTTP transport, explicit stock/Economic PCBA
+requests, checked response contracts, original technical attributes plus named aliases, and USD
+commercial normalization. TME footprint mapping files stay scoped to TME.
+
+Each `(project, position, supplier)` has its own row ID, revision, fields, review, and evidence.
+The same project/position identifies the shared BOM row, including duplicate reference strings.
+Shared requirement edits update the peer and invalidate its revision in the same transaction;
+supplier output/count changes remain local. Runs persist supplier identity and reject mixed-supplier
+row lists. Row IDs bind worker publication and HTTP edits to a supplier independently of UI state.
+Caches include supplier identity. Browser responses and run previews are guarded against a select
+change while a request is pending. CSV serialization lives in `csv_state.py`; normal exports read
+both suppliers in one snapshot and allocate Extended loading fees once per distinct C-number.
+
+JLCPCB category discovery uses `searchType=1`, while product lists use `searchType=2`.
+Category attribute discovery uses `filterType=null`; `filterType=1` suppresses technical facets.
+A zero-total product page can legitimately contain `list=null`. Empty pages with a positive or
+unknown total are contract failures. The adapter never falls back to preorder/consignment endpoints.
+`componentPrices` are assembly prices; `buyComponentPrices` are private-library purchase prices.
+`canPresaleNumber` is the public page's available order quantity despite its misleading name.
+`assemblyComponentFlag` is not used as a general eligibility flag. Economic eligibility is constrained
+by the website's `pcbAType=1` request. Raw attrition hints are retained as evidence, not reinterpreted
+as a documented calculator. No live supplier reads change stored approvals or validation.
+
+Checks include `uv run pytest -q`, `uv run ruff check src tests`,
+`uv run ruff format --check src tests`, `uv run ty check src`,
+`oxlint --import-plugin --deny-warnings src/parts_app/static/app.js`, and
+`oxfmt --check src/parts_app/static/app.js src/parts_app/static/app.css
+src/parts_app/templates/index.html`.
+
+Explicit category mounting is exposed to the shared planner as a category-derived constraint;
+it is not sent as a sparse JLCPCB product-attribute filter. Category words and standalone “ohm”
+are removed from JLCPCB product-search phrases after choosing the category, while contiguous
+MPN tokens and all technical filters are preserved. This prevents redundant prose from hiding
+available Basic parts. Original attribute mounting evidence takes precedence over category inference.

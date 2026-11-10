@@ -8,6 +8,9 @@ let project = "",
   detailRevision = "";
 const selected = new Set();
 let lastRefresh = 0;
+let supplier = "tme";
+let refreshSequence = 0;
+const supplierName = () => (supplier === "jlcpcb" ? "JLCPCB" : "TME");
 let runRenderKey = "";
 let activityExpanded = false;
 async function api(path, options = {}) {
@@ -64,7 +67,11 @@ function visible() {
     );
 }
 async function refresh() {
-  data = await api("/api/state");
+  const expected = supplier;
+  const sequence = ++refreshSequence;
+  const result = await api(`/api/state?supplier=${expected}`);
+  if (expected !== supplier || sequence !== refreshSequence) return;
+  data = result;
   lastRefresh = Date.now();
   const projects = [...new Set(data.rows.map((row) => row.project))];
   if (!projects.includes(project)) project = projects.at(-1) || "";
@@ -82,6 +89,8 @@ async function refresh() {
   render();
 }
 function render() {
+  $("supplier-heading").textContent = `${supplierName()} selection`;
+  $("procedure").querySelector('[value="search"]').textContent = `Search ${supplierName()}`;
   const rows = visible();
   $("rows").replaceChildren();
   for (const row of rows) {
@@ -146,7 +155,7 @@ function render() {
   }
   $("selection").textContent = `${selected.size} selected`;
   $("export").href = `/api/export/${project}.csv`;
-  $("basket").href = `/api/export/${project}.csv?basket=1`;
+  $("basket").href = `/api/export/${project}.csv?basket=1&supplier=${supplier}`;
   renderRuns();
   void prefetchProducts();
   $("events").textContent = data.events
@@ -241,7 +250,7 @@ async function prefetchProducts() {
 function renderProduct(row) {
   const panel = $("supplier");
   if (!panel || panel.dataset.key !== productKey(row)) return;
-  panel.replaceChildren(node("h3", "TME selected component"));
+  panel.replaceChildren(node("h3", `${supplierName()} selected component`));
   if (!row.selection) {
     panel.append(node("p", "No component selected."));
     return;
@@ -249,23 +258,36 @@ function renderProduct(row) {
   const key = productKey(row);
   const product = productCache.get(key) || row.evidence.product;
   const error = productErrors.get(key);
-  if (productRequests.has(key)) panel.append(node("p", "↻ Loading current TME data…"));
+  if (productRequests.has(key))
+    panel.append(node("p", `↻ Loading current ${supplierName()} data…`));
   if (error) {
     panel.append(
-      node("p", `Could not refresh TME data: ${error}`),
+      node("p", `Could not refresh ${supplierName()} data: ${error}`),
       button("Retry loading", () => loadProduct(row)),
     );
   }
   if (!product) return;
   if (!productCache.has(key)) panel.append(node("small", "Showing the saved supplier snapshot."));
-  panel.append(externalLink(product.product_url, "Open TME product & datasheets ↗"));
+  panel.append(externalLink(product.product_url, `Open ${supplierName()} product & datasheets ↗`));
   panel.append(
     propertyTable([
-      ["TME symbol", product.symbol],
+      ["Supplier part", product.symbol],
       ["Description", product.description],
       ["Manufacturer part number", (product.manufacturer_part_numbers || []).join(", ")],
-      ["Unit price, PLN", product.unit_price_pln],
-      ["Order total, PLN", product.line_total_pln],
+      ...(row.supplier === "jlcpcb"
+        ? [
+            ["Library type", product.library_type?.replaceAll("_", " ")],
+            ["Assembly service", product.pcba_type],
+            ["Unit price, USD", product.unit_price],
+            ["Parts total, USD", product.parts_total],
+            ["Loading fee per distinct part, USD", product.setup_fee],
+            ["Line total incl. loading, USD", product.line_total],
+            ["Available order quantity", product.available_quantity],
+          ]
+        : [
+            ["Unit price, PLN", product.unit_price_pln],
+            ["Order total, PLN", product.line_total_pln],
+          ]),
       ["Order quantity", product.order_quantity],
       ["Stock quantity", product.stock_quantity],
       ...(product.parameters || []).map((parameter) => [
@@ -274,6 +296,13 @@ function renderProduct(row) {
       ]),
     ]),
   );
+  if (row.supplier === "jlcpcb")
+    panel.append(
+      node(
+        "small",
+        "Line estimates include the loading fee. CSV totals charge it once when multiple rows use the same C-number.",
+      ),
+    );
   if (product.attention_note) panel.append(node("p", product.attention_note));
   if (product.photo_url?.startsWith("https://")) {
     const photo = node("img");
@@ -326,14 +355,14 @@ function renderChecklist(row, panel) {
         )
         .replaceAll("product.parameters.", "")
         .replaceAll("deterministic_value_check.outcome", "Value comparison")
-        .replaceAll("product.", "TME ")
+        .replaceAll("product.", `${supplierName()} `)
         .replaceAll("bom.", "KiCad "),
     );
     if (check.sources?.length)
       comment.append(
         node(
           "small",
-          `Sources: ${check.sources.map((source) => source.replace("product.parameters.", "TME: ").replace("bom.", "KiCad: ").replace("product.", "TME: ")).join(", ")}`,
+          `Sources: ${check.sources.map((source) => source.replace("product.parameters.", `${supplierName()}: `).replace("bom.", "KiCad: ").replace("product.", `${supplierName()}: `)).join(", ")}`,
         ),
       );
     tr.append(requirement, outcome, comment);
@@ -417,7 +446,7 @@ function renderRunActivity(card, run, jobs) {
       waiting,
       node(
         "small",
-        "TME requests can wait up to 30s each; model requests up to 60s. A row can need several requests.",
+        "Supplier requests can wait up to 30s each; model requests up to 60s. A row can need several requests.",
       ),
     );
   }
@@ -503,7 +532,7 @@ function renderRuns() {
   ).length;
   const failed = runJobs.filter((job) => job.state === "failed").length;
   const names = {
-    search: "Searching TME",
+    search: `Searching ${supplierName()}`,
     validate: "Validating selections",
     both: "Searching and validating",
   };
@@ -612,7 +641,10 @@ function detail() {
       "Allow automated replacement keeps this part selected and lets a future search replace it.",
     ),
   );
-  const label = node("label", "Replacement TME symbol");
+  const label = node(
+    "label",
+    row.supplier === "jlcpcb" ? "Replacement JLCPCB C-number" : "Replacement TME symbol",
+  );
   const symbol = node("input");
   symbol.value = row.selection;
   label.append(symbol);
@@ -653,8 +685,10 @@ function renderMapping(row, panel) {
 let pendingImport;
 $("upload").onsubmit = safe(async (event) => {
   event.preventDefault();
+  const expected = supplier;
   pendingImport = new FormData(event.target);
   const result = await api("/api/import?preview=1", { method: "POST", body: pendingImport });
+  if (expected !== supplier) return;
   $("import-summary").textContent =
     `${result.rows.length} rows. Original columns and existing review statuses will be preserved. CSV imports do not contain the original API evidence; use database backups for full restoration.`;
   $("import-preview").textContent = result.rows
@@ -674,6 +708,24 @@ $("confirm-import").onclick = safe(async () => {
   await refresh();
 });
 $("cancel-import").onclick = () => $("import-dialog").close();
+$("supplier-choice").onchange = safe(async () => {
+  supplier = $("supplier-choice").value;
+  selected.clear();
+  active = "";
+  anchor = "";
+  detailRevision = "";
+  runRenderKey = "";
+  pendingRun = null;
+  $("run-dialog").close();
+  $("import-dialog").close();
+  $("supplier-policy").textContent =
+    supplier === "jlcpcb"
+      ? "In-stock Economic PCBA only. Basic and preferred Extended first; ordinary Extended adds $3.07 per distinct part. Prices in USD."
+      : "In-stock components only. Selections and reviews are saved separately.";
+  data = { rows: [], runs: [], jobs: [], events: [], spend: {} };
+  render();
+  await refresh();
+});
 $("project").onchange = () => {
   project = $("project").value;
   selected.clear();
@@ -695,14 +747,17 @@ $("none").onclick = () => {
 };
 let pendingRun;
 $("preview").onclick = safe(async () => {
-  pendingRun = { rows: [...selected], procedure: $("procedure").value };
-  const plan = await api("/api/runs/preview", json(pendingRun));
+  const expected = supplier;
+  const proposedRun = { rows: [...selected], procedure: $("procedure").value };
+  const plan = await api("/api/runs/preview", json(proposedRun));
+  if (expected !== supplier) return;
+  pendingRun = proposedRun;
   const eligible = plan.rows.filter((row) => row.procedure !== "skip");
   $("allowance").value = (eligible.length * 0.008).toFixed(3);
   $("run-summary").textContent =
     `${plan.rows.length} selected: ${eligible.length} will run, ${plan.rows.length - eligible.length} skipped. Model: Gemini 2.5 Flash Lite. Maximum $0.008 inference per processed row.`;
   const names = {
-    search: "Search TME",
+    search: `Search ${supplierName()}`,
     validate: "Validate existing selection",
     both: "Search then validate",
     skip: "Skip",

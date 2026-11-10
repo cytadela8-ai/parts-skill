@@ -30,10 +30,9 @@ def test_mandatory_case_filter_cannot_be_omitted_or_relaxed_by_model():
         unknowns=[],
         reason="Cheap",
     )
-    filters, applied = resolve_filters(FACETS, plan, FIELDS, {})
+    applied = resolve_filters(FACETS, plan, FIELDS, {})
     assert {"parameter": "Case - inch", "values": ["1206"]} in applied
-    assert ("parameters[0][values][]", "12") in filters
-    assert ("parameters[0][values][]", "8") not in filters
+    assert {"parameter": "Case - inch", "values": ["0805"]} not in applied
 
 
 def test_invented_filter_value_is_rejected():
@@ -115,9 +114,8 @@ def test_nominal_value_filter_is_required_even_if_model_omits_it():
         }
     ]
     plan = FilterPlan(filters=[], unknowns=[], reason="No filters")
-    filters, _ = resolve_filters(facets, plan, {"Value": "10k", "Reference": "R1"}, {})
-    assert ("parameters[0][values][]", "1") in filters
-    assert ("parameters[0][values][]", "2") not in filters
+    filters = resolve_filters(facets, plan, {"Value": "10k", "Reference": "R1"}, {})
+    assert filters == [{"parameter": "Resistance", "values": ["10kΩ"]}]
 
 
 def test_minimum_rating_filter_keeps_only_qualifying_values():
@@ -133,7 +131,5 @@ def test_minimum_rating_filter_keeps_only_qualifying_values():
         }
     ]
     plan = FilterPlan(filters=[], unknowns=[], reason="No filters")
-    filters, _ = resolve_filters(facets, plan, {"Minimum Voltage": "25V"}, {})
-    assert ("parameters[0][values][]", "1") not in filters
-    assert ("parameters[0][values][]", "2") in filters
-    assert ("parameters[0][values][]", "3") in filters
+    filters = resolve_filters(facets, plan, {"Minimum Voltage": "25V"}, {})
+    assert filters == [{"parameter": "Voltage", "values": ["25V", "50V"]}]

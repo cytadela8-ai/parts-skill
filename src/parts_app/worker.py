@@ -62,12 +62,16 @@ class Worker:
         ):
             raise ValueError("Choose rows and a positive allowance no larger than $0.008 per row.")
         snapshots = [self.store.row(row_id) for row_id in dict.fromkeys(row_ids)]
+        suppliers = {row["supplier"] for row in snapshots}
+        if len(suppliers) != 1:
+            raise ValueError("Choose rows from one supplier per run.")
+        supplier = suppliers.pop()
         run_id = uuid.uuid4().hex
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute(
-                "INSERT INTO runs(id,procedure,state,model,allowance) VALUES (?,?,?,?,?)",
-                (run_id, procedure, "running", MODEL, allowance),
+                "INSERT INTO runs(id,procedure,state,model,allowance,supplier) VALUES (?,?,?,?,?,?)",
+                (run_id, procedure, "running", MODEL, allowance, supplier),
             )
             added = 0
             for row in snapshots:
@@ -225,6 +229,8 @@ class Worker:
             fields = current["fields"]
             product = result["evidence"].get("product")
             if product:
+                if product.get("supplier", "tme") != current["supplier"]:
+                    raise ValueError("Supplier result does not belong to this row.")
                 fields = fields | product_fields(product)
             db.execute(
                 """UPDATE rows SET revision=revision+1,selection=?,evidence=?,verdict=?,
@@ -275,6 +281,21 @@ class Worker:
 
 
 def product_fields(product: dict) -> dict:
+    """Persist commercial fields in the chosen supplier's CSV namespace."""
+    if product.get("supplier") == "jlcpcb":
+        return {
+            "JLCPCB URL": product["product_url"],
+            "JLCPCB Manufacturer Part Number": ", ".join(product["manufacturer_part_numbers"]),
+            "JLCPCB Library Type": product["library_type"],
+            "JLCPCB Unit Price USD": str(product["unit_price"]),
+            "JLCPCB Parts Total USD": str(product["parts_total"]),
+            "JLCPCB Loading Fee USD": str(product["setup_fee"]),
+            "JLCPCB Line Total USD": str(product["line_total"]),
+            "JLCPCB Order Qty": str(product["order_quantity"]),
+            "JLCPCB Stock Qty": str(product["stock_quantity"]),
+            "JLCPCB Available Qty": str(product["available_quantity"]),
+            "JLCPCB Excess Qty": str(product["excess_quantity"]),
+        }
     return {
         "TME URL": product["product_url"],
         "Manufacturer Part Number": ", ".join(product.get("manufacturer_part_numbers", [])),

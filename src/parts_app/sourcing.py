@@ -15,6 +15,7 @@ from parts_app.requirements import (
     requirement_checks,
     scalar,
 )
+from parts_app.suppliers import adapter
 
 
 def category_options(discovery: dict, catalogue: list[dict]) -> list[dict]:
@@ -71,137 +72,142 @@ def resolve_filters(facets: list[dict], selected: FilterPlan, fields: dict, mapp
             if not allowed:
                 raise ValueError(f"Required {numeric[0]} has no exact value in this category.")
             groups[name] = allowed
-        checks = explicit_property_checks(fields, {"parameters": [facet]})
-        relevant = [c for c in checks if c["outcome"] != "unknown"]
-        if relevant:
-            allowed = []
-            for value in values:
-                single = facet | {"values": [{"value": value}]}
-                checks = explicit_property_checks(fields, {"parameters": [single]})
-                if all(
-                    c["outcome"] == "pass"
-                    for c in checks
-                    if c["requirement"] in {r["requirement"] for r in relevant}
-                ):
-                    allowed.append(value)
-            if not allowed:
-                raise ValueError(f"Required BOM properties have no compatible {name} filter.")
+        allowed = property_filter_values(facet, fields)
+        if allowed is not None:
             groups[name] = allowed
-    filters = []
+    return validate_filter_values(facets, groups)
+
+
+def property_filter_values(facet: dict, fields: dict) -> list[str] | None:
+    """Resolve all supported explicit BOM properties against one supplier facet."""
+    checks = explicit_property_checks(fields, {"parameters": [facet]})
+    relevant = {c["requirement"] for c in checks if c["outcome"] != "unknown"}
+    if not relevant:
+        return None
+    allowed = []
+    for item in facet.get("values", []):
+        single = facet | {"values": [{"value": item["value"]}]}
+        checks = explicit_property_checks(fields, {"parameters": [single]})
+        if all(c["outcome"] == "pass" for c in checks if c["requirement"] in relevant):
+            allowed.append(str(item["value"]))
+    if not allowed:
+        raise ValueError(f"Required BOM properties have no compatible {facet['name']} filter.")
+    return allowed
+
+
+def validate_filter_values(facets: list, groups: dict) -> list:
+    """Reject unknown or ambiguous labels and keep remote encoding out of shared policy."""
     applied = []
-    for index, (name, values) in enumerate(groups.items()):
+    for name, values in groups.items():
         matching = [p for p in facets if tme.norm(p["name"]) == tme.norm(name)]
         if len(matching) != 1:
-            raise ValueError(f"TME filter parameter is missing or ambiguous: {name!r}.")
+            raise ValueError(f"Supplier filter parameter is missing or ambiguous: {name!r}.")
         facet = matching[0]
-        ids = []
         for value in values:
             matches = [
                 v for v in facet.get("values", []) if tme.norm(str(v["value"])) == tme.norm(value)
             ]
             if not matches:
-                raise ValueError(f"TME filter value is not available: {name}={value!r}.")
-            ids.extend(str(v["id"]) for v in matches)
-        filters.append((f"parameters[{index}][id]", str(facet["id"])))
-        filters.extend((f"parameters[{index}][values][]", value) for value in ids)
+                raise ValueError(f"Supplier filter value is not available: {name}={value!r}.")
         applied.append({"parameter": name, "values": values})
-    return filters, applied
+    return applied
 
 
-def find_candidates(fields: dict, plan: SearchPlan, mappings: dict, charge) -> tuple[dict, list]:
+def find_candidates(
+    fields: dict, plan: SearchPlan, mappings: dict, charge, *, supplier: str = "tme"
+) -> tuple[dict, list]:
     """Try at most three adaptive category/filter searches under the existing spend guard."""
-    from parts_app.procedures import TME_LOCK, access
-
+    source = adapter(supplier)
     history = []
     phrases = list(plan.phrases)
-    with TME_LOCK:
-        token = access()
-        catalogue = tme.nested(
-            tme.get("/products/categories/list", token, [("country", "PL")]), "data", "elements"
-        )
     for attempt in range(3):
         phrase = phrases[min(attempt, len(phrases) - 1)]
-        progress.step(f"Finding TME category ({attempt + 1}/3): {phrase}")
-        with TME_LOCK:
-            token = access()
-            discovery = tme.search_catalogue(phrase, token)
-        categories = category_options(discovery, catalogue)
-        record = {"query": phrase, "candidates": 0, "coverage": "up to three sorted pages"}
-        history.append(record)
-        if not categories:
-            record["reason"] = "No matching categories; retrying corrected phrase."
-            continue
-        category = ask(
-            CategoryChoice,
-            "Select the most specific actual category for this BOM, using only a "
-            "supplied category_id. Consider mounting and function. If previous "
-            "attempts failed choose a corrected category or retry_phrase. "
-            "Never relax BOM requirements during recovery.",
-            {
-                "bom": fields,
-                "categories": [[c["id"], c["name"]] for c in categories],
-                "previous_attempts": history[:-1],
-            },
-            charge=charge,
-        )
-        record["category_choice"] = category.model_dump()
-        if category.category_id is None:
-            if category.retry_phrase:
-                phrases.insert(attempt + 1, category.retry_phrase)
-            continue
-        if category.category_id not in {c["id"] for c in categories}:
-            raise ValueError("Agent selected a category not returned by TME.")
-        with TME_LOCK:
-            scoped = tme.search_catalogue(phrase, token, category_id=category.category_id)
-        facets = tme.nested(scoped, "parameters", "elements")
-        progress.step("Choosing filters from TME category properties")
-        selected = ask(
-            FilterPlan,
-            "Select filters from actual parameter names and values for every "
-            "specified BOM property supported here. Use Case - inch for chip size "
-            "(LEDs included), mounting, value, technology, type, required pinout, pitch, "
-            "pin count and specified ratings. Do not invent unstated requirements. "
-            "Multiple values within one filter are OR; different filters are AND. "
-            "Use numeric unit equivalence, never approximate nominal values. "
-            "Only explicit minimums allow higher ratings. If category/phrase is "
-            "wrong return retry_phrase and explain. Missing facets stay unknown. "
-            "Use prior failures to correct filters without relaxing requirements.",
-            {
-                "bom": fields,
-                "footprint_options": derived_footprint_options(fields, mappings),
-                "category": category.model_dump(),
-                "facets": facet_evidence(facets, fields),
-                "previous_attempts": history[:-1],
-            },
-            charge=charge,
-        )
-        record["filter_plan"] = selected.model_dump()
-        if selected.retry_phrase:
-            phrases.insert(attempt + 1, selected.retry_phrase)
-            continue
-        try:
-            filters, applied = resolve_filters(facets, selected, fields, mappings)
-        except ValueError as error:
-            record["reason"] = str(error)
-            continue
-        record["filters"] = applied
-        progress.step("Loading sorted, filtered TME results")
-        with TME_LOCK:
-            found = tme.search(
-                phrase,
-                fields["Footprint"],
-                int(fields["Final Item Count"]),
-                token,
-                options=derived_footprint_options(fields, mappings),
-                category_id=category.category_id,
-                filters=filters,
-            )
-        eligible, rejected = eligible_candidates(fields, found, mappings)
-        record.update(candidates=len(found), eligible=len(eligible), rejected=rejected[:5])
+        progress.step(f"Finding {source.name} category ({attempt + 1}/3): {phrase}")
+        eligible, retry = search_attempt(source, phrase, fields, mappings, history, charge=charge)
         if eligible:
             return eligible, history
-        record["reason"] = "No stocked/priced compatible results; correct category or filters."
+        if retry:
+            phrases.insert(attempt + 1, retry)
     return {}, history
+
+
+def search_attempt(
+    source, phrase: str, fields: dict, mappings: dict, history: list, *, charge
+) -> tuple:
+    """Choose a real category and facet values, then try supplier-ordered library groups."""
+    categories = source.categories(phrase)
+    record: dict = {
+        "query": phrase,
+        "candidates": 0,
+        "coverage": "up to three sorted pages per supplier library group",
+    }
+    history.append(record)
+    if not categories:
+        record["reason"] = "No matching categories; retrying corrected phrase."
+        return {}, None
+    category = ask(
+        CategoryChoice,
+        "Select the most specific actual category for this BOM, using only a "
+        "supplied category_id. Consider mounting and function. If previous "
+        "attempts failed choose a corrected category or retry_phrase. "
+        "Never relax BOM requirements during recovery.",
+        {
+            "bom": fields,
+            "categories": [[c["id"], c["name"]] for c in categories],
+            "previous_attempts": history[:-1],
+        },
+        charge=charge,
+    )
+    record["category_choice"] = category.model_dump()
+    if category.category_id is None:
+        return {}, category.retry_phrase
+    if category.category_id not in {c["id"] for c in categories}:
+        raise ValueError("Agent selected a category not returned by the supplier.")
+    chosen = next(c for c in categories if c["id"] == category.category_id)
+    facets = source.facets(phrase, chosen)
+    progress.step(f"Choosing filters from {source.name} category properties")
+    selected = ask(
+        FilterPlan,
+        "Select filters from actual parameter names and values for every "
+        "specified BOM property supported here. Use Case - inch for chip size "
+        "(LEDs included), mounting, value, technology, type, required pinout, pitch, "
+        "pin count and specified ratings. Do not invent unstated requirements. "
+        "Multiple values within one filter are OR; different filters are AND. "
+        "Use numeric unit equivalence, never approximate nominal values. "
+        "Only explicit minimums allow higher ratings. If category/phrase is "
+        "wrong return retry_phrase and explain. Missing facets stay unknown. "
+        "Use prior failures to correct filters without relaxing requirements.",
+        {
+            "bom": fields,
+            "footprint_options": derived_footprint_options(fields, mappings),
+            "category": category.model_dump(),
+            "facets": facet_evidence(facets, fields),
+            "previous_attempts": history[:-1],
+        },
+        charge=charge,
+    )
+    record["filter_plan"] = selected.model_dump()
+    if selected.retry_phrase:
+        return {}, selected.retry_phrase
+    try:
+        applied = resolve_filters(facets, selected, fields, mappings)
+    except ValueError as error:
+        record["reason"] = str(error)
+        return {}, None
+    record["filters"] = applied
+    progress.step(f"Loading sorted, filtered {source.name} results")
+    for found in source.candidate_groups(
+        phrase, fields, chosen, applied, derived_footprint_options(fields, mappings)
+    ):
+        eligible, rejected = eligible_candidates(fields, found, mappings)
+        record.setdefault("library_groups", []).append(
+            {"candidates": len(found), "eligible": len(eligible), "rejected": rejected[:5]}
+        )
+        record.update(candidates=len(found), eligible=len(eligible), rejected=rejected[:5])
+        if eligible:
+            return eligible, None
+    record["reason"] = "No stocked/priced compatible results; correct category or filters."
+    return {}, None
 
 
 def eligible_candidates(fields: dict, found: list[dict], mappings: dict) -> tuple[dict, list]:
