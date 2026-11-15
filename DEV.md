@@ -68,8 +68,10 @@ both suppliers in one snapshot and allocate Extended loading fees once per disti
 
 JLCPCB category discovery uses `searchType=1`, while product lists use `searchType=2`.
 Category attribute discovery uses `filterType=null`; `filterType=1` suppresses technical facets.
-A zero-total product page can legitimately contain `list=null`. Empty pages with a positive or
-unknown total are contract failures. The adapter never falls back to preorder/consignment endpoints.
+A zero-total product page can legitimately contain `list=null`. Category discovery similarly
+returns `sortAndCountVoList=null` when the total is zero; that is an empty search, not an interface
+failure, and shared search recovery continues. Missing lists with positive or unknown totals are
+unexpected responses and report the query context. The adapter never falls back to preorder/consignment endpoints.
 `componentPrices` are assembly prices; `buyComponentPrices` are private-library purchase prices.
 `canPresaleNumber` is the public page's available order quantity despite its misleading name.
 `assemblyComponentFlag` is not used as a general eligibility flag. Economic eligibility is constrained

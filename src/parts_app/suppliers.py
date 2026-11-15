@@ -137,8 +137,14 @@ class JlcSupplier:
             jlcpcb.SEARCH, jlcpcb.query_body(phrase, 1, {}) | {"pageSize": 0, "searchType": 1}
         )
         groups = data.get("sortAndCountVoList")
+        page = data.get("componentPageInfo")
+        if groups is None and isinstance(page, dict) and page.get("total") == 0:
+            return []
         if not isinstance(groups, list):
-            raise jlcpcb.JlcError("JLCPCB returned no category list; website contract changed.")
+            raise jlcpcb.JlcError(
+                f"JLCPCB category discovery returned an unexpected response for {phrase!r}. "
+                "Retry later; if it persists, the website interface may have changed."
+            )
         return [
             {
                 "id": child["componentSortKeyId"],

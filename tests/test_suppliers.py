@@ -457,3 +457,67 @@ def test_jlc_category_mounting_is_enforced_without_sparse_attribute_filter():
     with patch("parts_app.jlcpcb.search", return_value=[]) as search:
         next(source.candidate_groups("10k", fields, category, filters, {}))
     assert all(item["parameter"] != "Mounting" for item in search.call_args.kwargs["filters"])
+
+
+def test_empty_jlc_category_results_are_not_a_contract_failure():
+    from parts_app.suppliers import JlcSupplier
+
+    response = {"componentPageInfo": {"total": 0, "list": None}, "sortAndCountVoList": None}
+    with patch("parts_app.jlcpcb.post", return_value=response):
+        assert JlcSupplier().categories("50UF capacitor 0805") == []
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"componentPageInfo": {"total": 2}, "sortAndCountVoList": None},
+        {"componentPageInfo": {}, "sortAndCountVoList": None},
+        {"sortAndCountVoList": None},
+        {"componentPageInfo": {"total": 0}, "sortAndCountVoList": "bad"},
+    ],
+)
+def test_unexpected_jlc_category_response_still_reports_query_context(response):
+    from parts_app.suppliers import JlcSupplier
+
+    with (
+        patch("parts_app.jlcpcb.post", return_value=response),
+        pytest.raises(jlcpcb.JlcError, match="category discovery.*50UF"),
+    ):
+        JlcSupplier().categories("50UF capacitor 0805")
+
+
+def test_empty_jlc_category_search_recovers_with_next_phrase():
+    from unittest.mock import Mock
+
+    from parts_app.agents import CategoryChoice, FilterPlan, SearchPlan
+    from parts_app.sourcing import find_candidates
+
+    source = Mock()
+    source.name = "JLCPCB"
+    source.categories.side_effect = [[], [{"id": 2980, "name": "Chip Resistor - Surface Mount"}]]
+    source.facets.return_value = []
+    source.candidate_groups.return_value = iter([[jlcpcb.normalize(raw_part(), 12)]])
+    fields = {
+        "Reference": "R1",
+        "Value": "10k",
+        "Footprint": "Resistor_SMD:R_0603_1608Metric",
+        "Final Item Count": "12",
+    }
+    plan = SearchPlan(
+        phrases=["overly restrictive phrase", "10k 0603"],
+        requirements=["10k"],
+        unknowns=[],
+        interpretation="resistor",
+    )
+    replies = [
+        CategoryChoice(category_id=2980, reason="resistor"),
+        FilterPlan(filters=[], unknowns=[], reason="actual values"),
+    ]
+    with (
+        patch("parts_app.sourcing.adapter", return_value=source),
+        patch("parts_app.sourcing.ask", side_effect=replies),
+    ):
+        found, history = find_candidates(fields, plan, {}, Mock(), supplier="jlcpcb")
+    assert set(found) == {"C25804"}
+    assert len(history) == 2
+    assert history[0]["reason"] == "No matching categories; retrying corrected phrase."
