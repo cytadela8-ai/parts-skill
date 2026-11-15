@@ -161,7 +161,7 @@ def test_shared_search_stops_before_paid_extended_when_basic_is_eligible():
     source = Mock(name="JLCPCB")
     source.name = "JLCPCB"
     source.categories.return_value = [{"id": 2980, "name": "Chip Resistor - Surface Mount"}]
-    source.facets.return_value = []
+    source.facets.return_value = jlcpcb.normalize(raw_part(), 12)["parameters"]
     seen = []
 
     def groups(*args):
@@ -200,7 +200,7 @@ def test_jlc_falls_back_after_incompatible_basic_part():
     source = Mock()
     source.name = "JLCPCB"
     source.categories.return_value = [{"id": 2980, "name": "Chip Resistor - Surface Mount"}]
-    source.facets.return_value = []
+    source.facets.return_value = jlcpcb.normalize(raw_part(), 12)["parameters"]
     wrong = jlcpcb.normalize(raw_part(componentSpecificationEn="0805"), 12)
     good = jlcpcb.normalize(raw_part(componentLibraryType="expand"), 12)
     source.candidate_groups.return_value = iter([[wrong], [good]])
@@ -464,7 +464,7 @@ def test_empty_jlc_category_results_are_not_a_contract_failure():
 
     response = {"componentPageInfo": {"total": 0, "list": None}, "sortAndCountVoList": None}
     with patch("parts_app.jlcpcb.post", return_value=response):
-        assert JlcSupplier().categories("50UF capacitor 0805") == []
+        assert JlcSupplier().categories("50UF capacitor 0805", {}) == []
 
 
 @pytest.mark.parametrize(
@@ -483,7 +483,7 @@ def test_unexpected_jlc_category_response_still_reports_query_context(response):
         patch("parts_app.jlcpcb.post", return_value=response),
         pytest.raises(jlcpcb.JlcError, match="category discovery.*50UF"),
     ):
-        JlcSupplier().categories("50UF capacitor 0805")
+        JlcSupplier().categories("50UF capacitor 0805", {})
 
 
 def test_empty_jlc_category_search_recovers_with_next_phrase():
@@ -499,7 +499,7 @@ def test_empty_jlc_category_search_recovers_with_next_phrase():
     source.candidate_groups.return_value = iter([[jlcpcb.normalize(raw_part(), 12)]])
     fields = {
         "Reference": "R1",
-        "Value": "10k",
+        "Value": "10k resistor",
         "Footprint": "Resistor_SMD:R_0603_1608Metric",
         "Final Item Count": "12",
     }
@@ -550,7 +550,6 @@ def test_jlc_search_does_not_use_invented_voltage_or_dielectric():
     source = Mock()
     source.name = "JLCPCB"
     source.categories.return_value = [{"id": 2929, "name": "MLCC - SMD/SMT"}]
-    source.facets.return_value = []
     good = jlcpcb.normalize(
         raw_part(
             componentCode="C1779",
@@ -561,6 +560,7 @@ def test_jlc_search_does_not_use_invented_voltage_or_dielectric():
         ),
         2,
     )
+    source.facets.return_value = good["parameters"]
     seen = []
 
     def groups(phrase, *args):

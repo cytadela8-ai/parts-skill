@@ -67,6 +67,8 @@ change while a request is pending. CSV serialization lives in `csv_state.py`; no
 both suppliers in one snapshot and allocate Extended loading fees once per distinct C-number.
 
 JLCPCB category discovery uses `searchType=1`, while product lists use `searchType=2`.
+Discovery includes the BOM quantity and real `componentSpecificationList` chip-package filter;
+package words in the website keyword are insufficient and otherwise expose unrelated categories.
 Category attribute discovery uses `filterType=null`; `filterType=1` suppresses technical facets.
 A zero-total product page can legitimately contain `list=null`. Category discovery similarly
 returns `sortAndCountVoList=null` when the total is zero; that is an empty search, not an interface
@@ -94,6 +96,12 @@ For simple numeric R/C/L values, JLCPCB discovery, facets, and product searches 
 BOM value and derived chip package instead of model-planned keywords. This prevents invented
 voltage or dielectric keywords from excluding Basic parts. Compound values and MPN searches
 retain planned phrases; separate explicit BOM properties still constrain facets and candidates.
+Rows with only scalar R/C/L values and a derived chip package use deterministic facet resolution,
+checking up to three discovered categories rather than asking a model to guess category or filters.
+All checked categories exhaust Basic/preferred groups before any ordinary Extended search.
+Additional nonempty technical BOM properties retain adaptive planning. Query history records the
+strategy, actual categories, literal filters, rejected conflicts, and bounded coverage.
+Whitespace and decimal commas in simple values are normalized for website keywords.
 
 Evidence auditing recovers explicit `path: value` citations misplaced in a model's explanation
 only when they match the validation snapshot. Technical passes still need a nonempty BOM

@@ -203,7 +203,8 @@ def bom_search_phrase(phrase: str, fields: dict) -> str:
         for kind, name, expected in constraints
         if kind == "exact" and name == "Case - inch"
     }
-    return " ".join([value.replace(",", "."), *sorted(packages)])
+    value = re.sub(r"\s+", "", value).replace(",", ".").replace("µ", "u").replace("μ", "u")
+    return " ".join([value, *sorted(packages)])
 
 
 def catalogue_phrase(phrase: str, category: dict) -> str:

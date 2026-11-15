@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from parts_app import jlcpcb, tme
+from parts_app.requirements import derived_footprint_options
 
 NAMES = {"tme": "TME", "jlcpcb": "JLCPCB"}
 
@@ -25,7 +26,7 @@ class Supplier(Protocol):
 
     name: str
 
-    def categories(self, phrase: str) -> list[dict]: ...
+    def categories(self, phrase: str, fields: dict) -> list[dict]: ...
     def facets(self, phrase: str, category: dict) -> list[dict]: ...
     def candidate_groups(
         self, phrase: str, fields: dict, category: dict, filters: list, mappings: dict
@@ -59,7 +60,7 @@ class TmeSupplier:
         self.parameters = []
         self.catalogue = None
 
-    def categories(self, phrase: str) -> list:
+    def categories(self, phrase: str, fields: dict) -> list:
         from parts_app.procedures import TME_LOCK, access
         from parts_app.sourcing import category_options
 
@@ -132,10 +133,14 @@ class JlcSupplier:
     def __init__(self):
         self.sources: dict[str, str | None] = {}
 
-    def categories(self, phrase: str) -> list:
-        data = jlcpcb.post(
-            jlcpcb.SEARCH, jlcpcb.query_body(phrase, 1, {}) | {"pageSize": 0, "searchType": 1}
-        )
+    def categories(self, phrase: str, fields: dict) -> list:
+        body = jlcpcb.query_body(phrase, int(fields.get("Final Item Count", 1)), {})
+        body["componentSpecificationList"] = [
+            value
+            for name, value in tme.common_exact_constraints(derived_footprint_options(fields, {}))
+            if name == "Case - inch"
+        ]
+        data = jlcpcb.post(jlcpcb.SEARCH, body | {"pageSize": 0, "searchType": 1})
         groups = data.get("sortAndCountVoList")
         page = data.get("componentPageInfo")
         if groups is None and isinstance(page, dict) and page.get("total") == 0:

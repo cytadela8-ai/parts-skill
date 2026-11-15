@@ -118,6 +118,8 @@ def find_candidates(
 ) -> tuple[dict, list]:
     """Try at most three adaptive category/filter searches under the existing spend guard."""
     source = adapter(supplier)
+    if supplier == "jlcpcb" and simple_chip_requirements(fields, mappings):
+        return numeric_chip_candidates(source, fields, mappings)
     history = []
     phrases = list(plan.phrases)
     for attempt in range(3):
@@ -137,7 +139,7 @@ def search_attempt(
     source, phrase: str, fields: dict, mappings: dict, history: list, *, charge
 ) -> tuple:
     """Choose a real category and facet values, then try supplier-ordered library groups."""
-    categories = source.categories(phrase)
+    categories = source.categories(phrase, fields)
     record: dict = {
         "query": phrase,
         "candidates": 0,
@@ -201,11 +203,7 @@ def search_attempt(
     for found in source.candidate_groups(
         phrase, fields, chosen, applied, derived_footprint_options(fields, mappings)
     ):
-        eligible, rejected = eligible_candidates(fields, found, mappings)
-        record.setdefault("library_groups", []).append(
-            {"candidates": len(found), "eligible": len(eligible), "rejected": rejected[:5]}
-        )
-        record.update(candidates=len(found), eligible=len(eligible), rejected=rejected[:5])
+        eligible = record_candidates(fields, found, mappings, record)
         if eligible:
             return eligible, None
     record["reason"] = "No stocked/priced compatible results; correct category or filters."
@@ -225,3 +223,96 @@ def eligible_candidates(fields: dict, found: list[dict], mappings: dict) -> tupl
         else:
             eligible[candidate["symbol"]] = candidate
     return eligible, rejected
+
+
+def simple_chip_requirements(fields: dict, mappings: dict) -> bool:
+    """Limit deterministic planning to scalar passives with a known chip package.
+
+    Additional nonempty BOM properties and compound values keep the adaptive planner;
+    they may encode technology or pinout that value/package facets cannot establish.
+    """
+    allowed = {"Reference", "Qty", "Final Item Count", "Value", "Footprint", "Datasheet"}
+    constraints = tme.common_exact_constraints(derived_footprint_options(fields, mappings))
+    return (
+        requested_value(fields) is not None
+        and scalar(fields.get("Value", "")) is not None
+        and any(name == "Case - inch" for name, _ in constraints)
+        and all(key in allowed or not str(value).strip() for key, value in fields.items())
+    )
+
+
+def numeric_chip_candidates(source, fields: dict, mappings: dict) -> tuple[dict, list]:
+    """Search up to three real categories, exhausting fee-free groups before paid groups."""
+    phrase = jlcpcb.bom_search_phrase("", fields)
+    progress.step(f"Finding {source.name} categories for BOM value and chip package: {phrase}")
+    categories = source.categories(phrase, fields)
+    if not categories:
+        return {}, [
+            {
+                "query": phrase,
+                "candidates": 0,
+                "reason": "No stocked categories for the required value and chip package.",
+            }
+        ]
+    history = []
+    pending = []
+    preferred = {}
+    for category in sorted(categories, key=lambda c: -c.get("count", 0))[:3]:
+        record = {
+            "query": phrase,
+            "strategy": "BOM value and chip package",
+            "category_choice": {"category_id": category["id"], "reason": category["name"]},
+            "coverage": "up to three categories and three pages per library group",
+            "candidates": 0,
+        }
+        history.append(record)
+        groups = numeric_category_groups(
+            source, phrase, fields, category, mappings=mappings, record=record
+        )
+        if groups is None:
+            continue
+        preferred.update(record_candidates(fields, next(groups, []), mappings, record))
+        pending.append((groups, record))
+    if preferred:
+        return preferred, history
+    extended = {}
+    for groups, record in pending:
+        for found in groups:
+            extended.update(record_candidates(fields, found, mappings, record))
+    return extended, history
+
+
+def numeric_category_groups(source, phrase, fields, category, *, mappings, record):
+    """Resolve only BOM-backed filters; retain each category's encoded library iterator."""
+    progress.step(f"Reading {source.name} value/package facets: {category['name']}")
+    facets = source.facets(phrase, category)
+    numeric = requested_value(fields)
+    if not numeric or not any(p["name"].lower() == numeric[0] for p in facets):
+        record["reason"] = "Category exposes no required nominal-value facet."
+        return None
+    selected = FilterPlan(filters=[], unknowns=[], reason="Only explicit BOM value and footprint")
+    try:
+        applied = resolve_filters(facets, selected, fields, mappings)
+    except ValueError as error:
+        record["reason"] = str(error)
+        return None
+    record["filters"] = applied
+    return iter(
+        source.candidate_groups(
+            phrase, fields, category, applied, derived_footprint_options(fields, mappings)
+        )
+    )
+
+
+def record_candidates(fields: dict, found: list, mappings: dict, record: dict) -> dict:
+    """Record rejected conflicts for both deterministic and adaptive searches."""
+    eligible, rejected = eligible_candidates(fields, found, mappings)
+    record.setdefault("library_groups", []).append(
+        {"candidates": len(found), "eligible": len(eligible), "rejected": rejected[:5]}
+    )
+    record.update(candidates=len(found), eligible=len(eligible), rejected=rejected[:5])
+    if not eligible:
+        record["reason"] = "No stocked/priced compatible results in this library group."
+    else:
+        record.pop("reason", None)
+    return eligible

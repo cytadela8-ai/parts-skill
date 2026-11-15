@@ -197,6 +197,11 @@ JLCPCB's website). Ordinary **Extended** parts are considered only if that first
 technically eligible candidate. Known requirement conflicts are rejected in both groups; missing
 technical evidence remains visible for review. Searches remain bounded, not exhaustive.
 
+For simple numeric chip parts, search uses the BOM value and actual package filters, then checks
+compatible categories using supplier facets directly. Basic/preferred parts are checked across
+those categories before paid Extended parts. Additional technical requirements keep the adaptive
+planner. A missing exact capacitance does not permit substituting a nearby nominal value.
+
 JLCPCB prices stay in **USD**. Ordinary Extended parts add **$3.07 per distinct C-number**, once
 per order, to the component line estimate. Basic/preferred Extended have no loading fee in this
 Economic PCBA policy. The review shows unit price, component subtotal, loading fee, and line total.
