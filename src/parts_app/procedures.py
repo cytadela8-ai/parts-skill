@@ -122,6 +122,19 @@ def validate_row(row: dict, charge) -> tuple[dict, dict, str]:
         product = fetch(
             row["selection"], int(row["fields"]["Final Item Count"]), allow_unpriced=True, **options
         )
+    evidence = validation_evidence(row, product)
+    progress.step("Agent checking component compatibility")
+    result = ask(
+        Validation,
+        VALIDATION_PROMPT,
+        evidence,
+        charge=charge,
+    )
+    return finalize_validation(result, evidence, product, evidence["application_checks"])
+
+
+def validation_evidence(row: dict, product: dict) -> dict:
+    """Build identical validation inputs for live checks and stored-evidence reaudits."""
     mappings = mappings_for(row.get("supplier", "tme"), row["fields"]["Footprint"])
     if row["evidence"].get("mapping_approved"):
         mappings = row["evidence"].get("proposed_mapping") or mappings
@@ -132,7 +145,7 @@ def validate_row(row: dict, charge) -> tuple[dict, dict, str]:
     )
     if footprint and application_checks[0]["outcome"] != "fail":
         application_checks[0]["outcome"] = "pass"
-    evidence = {
+    return {
         "bom": bom_fields(row["fields"]),
         "product": agent_product(product) | {"footprint_match": footprint},
         "mapping": mappings,
@@ -143,14 +156,6 @@ def validate_row(row: dict, charge) -> tuple[dict, dict, str]:
             bom_fields(row["fields"]), agent_product(product)["parameters"]
         ),
     }
-    progress.step("Agent checking component compatibility")
-    result = ask(
-        Validation,
-        VALIDATION_PROMPT,
-        evidence,
-        charge=charge,
-    )
-    return finalize_validation(result, evidence, product, application_checks)
 
 
 def finalize_validation(result: Validation, evidence: dict, product: dict, checks: list):

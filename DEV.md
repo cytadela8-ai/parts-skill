@@ -87,3 +87,11 @@ it is not sent as a sparse JLCPCB product-attribute filter. Category words and s
 are removed from JLCPCB product-search phrases after choosing the category, while contiguous
 MPN tokens and all technical filters are preserved. This prevents redundant prose from hiding
 available Basic parts. Original attribute mounting evidence takes precedence over category inference.
+
+Evidence auditing recovers explicit `path: value` citations misplaced in a model's explanation
+only when they match the validation snapshot. Technical passes still need a nonempty BOM
+requirement and supplier evidence. Descriptions can cite a literal fragment; parameter and
+commercial quotes must match their actual values. Invalid structured references are retained
+and still fail the audit. Zero-valued fields (including a zero loading fee) are present evidence.
+The original model assessment stays in `model_evaluation`; reaudits can use stored snapshots
+without new supplier/model calls and must preserve human review and selection state.

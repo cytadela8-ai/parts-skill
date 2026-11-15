@@ -6,6 +6,7 @@ standard two-terminal parts is outside this compatibility check.
 """
 
 import re
+from decimal import Decimal, InvalidOperation
 
 from parts_app.agents import Validation
 from parts_app.requirements import scalar
@@ -31,15 +32,54 @@ def evidence_value(evidence: dict, path: str):
     return value
 
 
+def has_evidence(value) -> bool:
+    """Treat zero and false as data, while rejecting missing or empty evidence."""
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (dict, list, tuple)):
+        return bool(value)
+    return value is not None
+
+
+def quoted_value_matches(path: str, value, quote: str) -> bool:
+    """Verify a literal quote against its snapshot; only descriptions allow fragments."""
+    quote = " ".join(quote.strip(" ,;\n\t\"'").split())
+    if not quote or not has_evidence(value):
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return Decimal(quote) == Decimal(str(value))
+        except InvalidOperation:
+            return False
+    expected = " ".join(str(value).split())
+    if path == "product.description":
+        return len(quote) >= 4 and quote in expected
+    return quote == expected
+
+
+def recover_explicit_sources(check, evidence: dict):
+    """Recover misplaced path:value citations only when the quoted value is verified.
+
+    Do not guess sources from a check category or attach unrelated product fields. Original
+    structured sources remain intact, including invalid references which must fail the audit.
+    """
+    pattern = r"(?<![\w.])((?:bom|product)\.[^:\n,;]+):\s*"
+    matches = list(re.finditer(pattern, check.evidence))
+    for index, match in enumerate(matches):
+        path = match[1].strip()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(check.evidence)
+        quote = check.evidence[match.end() : end]
+        if path not in check.sources and quoted_value_matches(
+            path, evidence_value(evidence, path), quote
+        ):
+            check.sources.append(path)
+
+
 def pinout_scope(fields: dict, parameters: dict) -> str:
     """Separate standard two-terminal parts from devices needing pin assignment evidence."""
     identity = " ".join(str(v) for k, v in fields.items() if k not in BOM_METADATA).lower()
-    for name in ("Number of pins", "Number of terminals", "Number of contacts", "No. of colours"):
-        value = str(fields.get(name, parameters.get(name, "")))
-        count = re.search(r"\d+", value)
-        maximum = 1 if name == "No. of colours" else 2
-        if count and int(count[0]) > maximum:
-            return "required"
+    if multiple_terminals(fields, parameters):
+        return "required"
     if fields.get("Pinout", "").strip():
         return "required"
     if re.search(
@@ -57,6 +97,17 @@ def pinout_scope(fields: dict, parameters: dict) -> str:
     if re.match(r"[RCLD]\d+\b", fields.get("Reference", "")):
         return "not_applicable"
     return "agent"
+
+
+def multiple_terminals(fields: dict, parameters: dict) -> bool:
+    """Use explicit pin/contact counts before applying the standard two-terminal policy."""
+    for name in ("Number of pins", "Number of terminals", "Number of contacts", "No. of colours"):
+        value = str(fields.get(name, parameters.get(name, "")))
+        count = re.search(r"\d+", value)
+        maximum = 1 if name == "No. of colours" else 2
+        if count and int(count[0]) > maximum:
+            return True
+    return False
 
 
 def audit_pinout(result: Validation, evidence: dict):
@@ -78,7 +129,7 @@ def audit_pinout(result: Validation, evidence: dict):
                 for path in check.sources
                 if path.startswith("product.parameters.")
                 and any(name in path.lower() for name in PIN_EVIDENCE)
-                and evidence_value(evidence, path)
+                and has_evidence(evidence_value(evidence, path))
             ]
             if check.outcome in {"pass", "not_applicable"} and not relevant:
                 check.outcome = "unknown"
@@ -111,11 +162,14 @@ def clear_orientation_warnings(result: Validation):
 def audit_checks(result: Validation, evidence: dict):
     """Downgrade unsupported passes and apply component-specific pin assignment policy."""
     fields = evidence["bom"]
+    for check in result.checks:
+        if check.outcome == "pass":
+            recover_explicit_sources(check, evidence)
     audit_pinout(result, evidence)
     for check in result.checks:
         if check.outcome != "pass":
             continue
-        valid = [path for path in check.sources if evidence_value(evidence, path)]
+        valid = [path for path in check.sources if has_evidence(evidence_value(evidence, path))]
         bom = [
             path
             for path in valid
