@@ -44,7 +44,9 @@ def search_row(row: dict, charge) -> tuple[str, dict, str]:
     plan = ask(
         SearchPlan,
         f"Plan 1–3 {name} phrases, each 2–40 characters. The second/third "
-        "are corrected recovery searches. State requirements and unknowns.",
+        "are corrected recovery searches. Use only properties explicitly present in the BOM; "
+        "never add assumed voltage, tolerance, dielectric, technology, or ratings to phrases "
+        "or requirements. Leave unspecified properties unknown. State requirements and unknowns.",
         {"bom": bom_fields(row["fields"])},
         charge=charge,
     )

@@ -90,6 +90,11 @@ are removed from JLCPCB product-search phrases after choosing the category, whil
 MPN tokens and all technical filters are preserved. This prevents redundant prose from hiding
 available Basic parts. Original attribute mounting evidence takes precedence over category inference.
 
+For simple numeric R/C/L values, JLCPCB discovery, facets, and product searches use the actual
+BOM value and derived chip package instead of model-planned keywords. This prevents invented
+voltage or dielectric keywords from excluding Basic parts. Compound values and MPN searches
+retain planned phrases; separate explicit BOM properties still constrain facets and candidates.
+
 Evidence auditing recovers explicit `path: value` citations misplaced in a model's explanation
 only when they match the validation snapshot. Technical passes still need a nonempty BOM
 requirement and supplier evidence. Descriptions can cite a literal fragment; parameter and

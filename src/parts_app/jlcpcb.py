@@ -15,6 +15,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from parts_app import progress
+from parts_app.requirements import derived_footprint_options, requested_value, scalar
 
 API = "https://jlcpcb.com/api/overseas-pcb-order/v1"
 SEARCH = "/shoppingCart/smtGood/selectSmtComponentList/v2"
@@ -184,6 +185,25 @@ def normalize(part: dict, quantity: int) -> dict:
         "needs_attention": order >= 1000,
         "attention_note": "Confirm surplus quantity." if order >= 1000 else "",
     }
+
+
+def bom_search_phrase(phrase: str, fields: dict) -> str:
+    """Ground simple R/C/L searches in the BOM rather than model-invented ratings.
+
+    Compound values and MPNs retain planned phrases. Separate explicit BOM properties
+    are still enforced by the shared facet and candidate checks.
+    """
+    value = fields.get("Value", "").strip()
+    if requested_value(fields) is None or scalar(value) is None:
+        return phrase
+    options = derived_footprint_options(fields, {})
+    packages = {
+        expected
+        for constraints in options.values()
+        for kind, name, expected in constraints
+        if kind == "exact" and name == "Case - inch"
+    }
+    return " ".join([value.replace(",", "."), *sorted(packages)])
 
 
 def catalogue_phrase(phrase: str, category: dict) -> str:

@@ -521,3 +521,78 @@ def test_empty_jlc_category_search_recovers_with_next_phrase():
     assert set(found) == {"C25804"}
     assert len(history) == 2
     assert history[0]["reason"] == "No matching categories; retrying corrected phrase."
+
+
+@pytest.mark.parametrize(
+    ("value", "reference", "footprint", "expected"),
+    [
+        ("4.7uF", "C2", "Capacitor_SMD:C_0805_2012Metric", "4.7uF 0805"),
+        ("4,7uF", "C2", "Capacitor_SMD:C_0805_2012Metric", "4.7uF 0805"),
+        ("10k", "R1", "Resistor_SMD:R_0603_1608Metric", "10k 0603"),
+        ("10uH", "L1", "", "10uH"),
+        ("4.7uF 50V X7R", "C2", "", "original phrase"),
+        ("CL21A475KAQNNNE", "C2", "", "original phrase"),
+        ("WS2812B", "D3", "", "original phrase"),
+        ("", "C2", "", "original phrase"),
+    ],
+)
+def test_jlc_numeric_phrases_use_only_bom_value_and_package(value, reference, footprint, expected):
+    fields = {"Value": value, "Reference": reference, "Footprint": footprint}
+    assert jlcpcb.bom_search_phrase("original phrase", fields) == expected
+
+
+def test_jlc_search_does_not_use_invented_voltage_or_dielectric():
+    from unittest.mock import Mock
+
+    from parts_app.agents import CategoryChoice, FilterPlan, SearchPlan
+    from parts_app.sourcing import find_candidates
+
+    source = Mock()
+    source.name = "JLCPCB"
+    source.categories.return_value = [{"id": 2929, "name": "MLCC - SMD/SMT"}]
+    source.facets.return_value = []
+    good = jlcpcb.normalize(
+        raw_part(
+            componentCode="C1779",
+            componentModelEn="CL21A475KAQNNNE",
+            componentSpecificationEn="0805",
+            componentTypeEn="MLCC - SMD/SMT",
+            attributes=[{"attribute_name_en": "Capacitance", "attribute_value_name": "4.7uF"}],
+        ),
+        2,
+    )
+    seen = []
+
+    def groups(phrase, *args):
+        seen.append(phrase)
+        yield [good] if phrase == "4.7uF 0805" else []
+        seen.append("paid extended")
+        yield [good | {"library_type": "extended", "setup_fee": 3.07}]
+
+    source.candidate_groups.side_effect = groups
+    plan = SearchPlan(
+        phrases=["4.7uF 10V X7R 0805 capacitor"],
+        requirements=["4.7uF"],
+        unknowns=["voltage", "dielectric"],
+        interpretation="capacitor",
+    )
+    fields = {
+        "Reference": "C2",
+        "Value": "4.7uF",
+        "Footprint": "Capacitor_SMD:C_0805_2012Metric",
+        "Final Item Count": "2",
+    }
+    replies = [
+        CategoryChoice(category_id=2929, reason="MLCC"),
+        FilterPlan(filters=[], unknowns=[], reason="actual requirements"),
+    ]
+    with (
+        patch("parts_app.sourcing.adapter", return_value=source),
+        patch("parts_app.sourcing.ask", side_effect=replies),
+    ):
+        found, history = find_candidates(fields, plan, {}, Mock(), supplier="jlcpcb")
+    assert found["C1779"]["setup_fee"] == 0
+    assert seen == ["4.7uF 0805"]
+    assert source.categories.call_args.args[0] == "4.7uF 0805"
+    assert source.facets.call_args.args[0] == "4.7uF 0805"
+    assert history[0]["query"] == "4.7uF 0805"

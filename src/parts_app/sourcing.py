@@ -6,7 +6,7 @@ Each attempt records its choices and rejected requirements; recovery never drops
 
 import json
 
-from parts_app import progress, tme
+from parts_app import jlcpcb, progress, tme
 from parts_app.agents import CategoryChoice, FilterPlan, SearchPlan, ask
 from parts_app.requirements import (
     derived_footprint_options,
@@ -122,6 +122,8 @@ def find_candidates(
     phrases = list(plan.phrases)
     for attempt in range(3):
         phrase = phrases[min(attempt, len(phrases) - 1)]
+        if supplier == "jlcpcb":
+            phrase = jlcpcb.bom_search_phrase(phrase, fields)
         progress.step(f"Finding {source.name} category ({attempt + 1}/3): {phrase}")
         eligible, retry = search_attempt(source, phrase, fields, mappings, history, charge=charge)
         if eligible:
