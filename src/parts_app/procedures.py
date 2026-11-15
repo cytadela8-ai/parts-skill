@@ -19,6 +19,7 @@ from parts_app.agents import (
     ask,
 )
 from parts_app.requirements import compare_value, requirement_checks, shortlist_candidates
+from parts_app.suppliers import adapter, mappings_for, supplier_name
 from parts_app.validation import audit_checks, evidence_value, has_evidence, pinout_scope
 
 TME_LOCK = threading.Lock()
@@ -29,29 +30,33 @@ def access():
     return tme.bearer(*tme.credentials(Path(".env")))
 
 
-def fetch(symbol: str, quantity: int, *, allow_unpriced: bool = False) -> dict:
-    with TME_LOCK:
-        return tme.load_selected_candidate(
-            symbol, quantity, access(), None, allow_unpriced=allow_unpriced
-        )
+def fetch(
+    symbol: str, quantity: int, *, allow_unpriced: bool = False, supplier: str = "tme"
+) -> dict:
+    """Load a current product through the selected supplier adapter."""
+    return adapter(supplier).fetch(symbol, quantity, allow_unpriced=allow_unpriced)
 
 
 def search_row(row: dict, charge) -> tuple[str, dict, str]:
-    progress.step("Planning TME search")
+    supplier = row.get("supplier", "tme")
+    name = supplier_name(supplier)
+    progress.step(f"Planning {name} search")
     plan = ask(
         SearchPlan,
-        "Plan 1–3 TME phrases, each 2–40 characters. The second/third "
-        "are corrected recovery searches. State requirements and unknowns.",
+        f"Plan 1–3 {name} phrases, each 2–40 characters. The second/third "
+        "are corrected recovery searches. Use only properties explicitly present in the BOM; "
+        "never add assumed voltage, tolerance, dielectric, technology, or ratings to phrases "
+        "or requirements. Leave unspecified properties unknown. State requirements and unknowns.",
         {"bom": bom_fields(row["fields"])},
         charge=charge,
     )
     from parts_app.sourcing import find_candidates
 
-    mappings = tme.load_footprint_options(
-        Path(__file__).with_name("footprint-translations.csv"), row["fields"]["Footprint"]
+    mappings = mappings_for(row.get("supplier", "tme"), row["fields"]["Footprint"])
+    candidates, history = find_candidates(
+        bom_fields(row["fields"]), plan, mappings, charge, supplier=supplier
     )
-    candidates, history = find_candidates(bom_fields(row["fields"]), plan, mappings, charge)
-    progress.step(f"Comparing {len(candidates)} eligible TME candidates")
+    progress.step(f"Comparing {len(candidates)} eligible {name} candidates")
     shortlist = []
     for candidate in shortlist_candidates(row["fields"], list(candidates.values())):
         if len(json.dumps(shortlist + [candidate]).encode()) > 16000:
@@ -62,7 +67,7 @@ def search_row(row: dict, charge) -> tuple[str, dict, str]:
     if not candidates:
         return "", {"queries": history, "requirements": plan.model_dump()}, "needs_review"
     if not shortlist:
-        raise ValueError("TME candidate exceeds context limit; narrow the search.")
+        raise ValueError(f"{name} candidate exceeds context limit; narrow the search.")
     allowed = tuple([str(index) for index in range(len(shortlist))] + [None])
     choice_type = create_model(
         "CandidateChoice",
@@ -111,16 +116,28 @@ def search_row(row: dict, charge) -> tuple[str, dict, str]:
 
 def validate_row(row: dict, charge) -> tuple[dict, dict, str]:
     if not row["selection"]:
-        raise ValueError("Choose a TME symbol or run search before validation.")
+        raise ValueError("Choose a supplier part or run search before validation.")
     progress.step("Loading selected component for validation")
     product = row["evidence"].get("product")
-    if not product or product["symbol"] != row["selection"]:
+    if row.get("supplier") == "jlcpcb" or not product or product["symbol"] != row["selection"]:
+        options = {"supplier": "jlcpcb"} if row.get("supplier") == "jlcpcb" else {}
         product = fetch(
-            row["selection"], int(row["fields"]["Final Item Count"]), allow_unpriced=True
+            row["selection"], int(row["fields"]["Final Item Count"]), allow_unpriced=True, **options
         )
-    mappings = tme.load_footprint_options(
-        Path(__file__).with_name("footprint-translations.csv"), row["fields"]["Footprint"]
+    evidence = validation_evidence(row, product)
+    progress.step("Agent checking component compatibility")
+    result = ask(
+        Validation,
+        VALIDATION_PROMPT,
+        evidence,
+        charge=charge,
     )
+    return finalize_validation(result, evidence, product, evidence["application_checks"])
+
+
+def validation_evidence(row: dict, product: dict) -> dict:
+    """Build identical validation inputs for live checks and stored-evidence reaudits."""
+    mappings = mappings_for(row.get("supplier", "tme"), row["fields"]["Footprint"])
     if row["evidence"].get("mapping_approved"):
         mappings = row["evidence"].get("proposed_mapping") or mappings
     application_checks = requirement_checks(bom_fields(row["fields"]), product, mappings)
@@ -130,7 +147,7 @@ def validate_row(row: dict, charge) -> tuple[dict, dict, str]:
     )
     if footprint and application_checks[0]["outcome"] != "fail":
         application_checks[0]["outcome"] = "pass"
-    evidence = {
+    return {
         "bom": bom_fields(row["fields"]),
         "product": agent_product(product) | {"footprint_match": footprint},
         "mapping": mappings,
@@ -141,14 +158,6 @@ def validate_row(row: dict, charge) -> tuple[dict, dict, str]:
             bom_fields(row["fields"]), agent_product(product)["parameters"]
         ),
     }
-    progress.step("Agent checking component compatibility")
-    result = ask(
-        Validation,
-        VALIDATION_PROMPT,
-        evidence,
-        charge=charge,
-    )
-    return finalize_validation(result, evidence, product, application_checks)
 
 
 def finalize_validation(result: Validation, evidence: dict, product: dict, checks: list):
@@ -163,49 +172,9 @@ def finalize_validation(result: Validation, evidence: dict, product: dict, check
         note for note in result.uncertainties if not note.startswith("Application confidence cap:")
     ]
     citation_notes = audit_checks(result, evidence | {"application_checks": checks})
-    for check in checks:
-        if check["outcome"] in {"fail", "unknown"}:
-            for existing in result.checks:
-                if existing.category == check["category"] and existing.outcome == "pass":
-                    existing.outcome = check["outcome"]
-                    existing.evidence = "Application override: " + check["evidence"]
-        result.checks.append(Check(**check))
-    failures = [
-        check
-        for check in result.checks
-        if check.category != "commercial" and check.outcome == "fail"
-    ]
-    if failures:
-        result.likely_bad = True
-    if any(check["outcome"] == "fail" for check in checks):
-        result.comment = "Known incompatibility: " + "; ".join(
-            check["evidence"] for check in checks if check["outcome"] == "fail"
-        )
-    verdict = "validated_match"
-    outcomes = [check.outcome for check in result.checks]
+    apply_application_checks(result, checks)
+    verdict = validation_verdict(result, evidence, product)
     numeric = evidence["deterministic_value_check"]
-    if numeric["outcome"] == "fail" or any(
-        check.outcome == "fail" and check.category != "commercial" for check in result.checks
-    ):
-        verdict = "no_safe_match"
-    elif (
-        not footprint
-        or (
-            result.likely_bad
-            and not any(
-                check.category == "commercial" and check.outcome == "fail"
-                for check in result.checks
-            )
-        )
-        or "unknown" in outcomes
-        or result.uncertainties
-        or not checklist_complete(result, evidence)
-    ):
-        verdict = "needs_review"
-    elif product.get("needs_attention") or any(
-        check.outcome == "fail" and check.category == "commercial" for check in result.checks
-    ):
-        verdict = "needs_attention"
     if numeric["outcome"] == "fail":
         result.uncertainties.append(
             f"Application check: {numeric['requirement']} mismatch; "
@@ -250,6 +219,59 @@ def finalize_validation(result: Validation, evidence: dict, product: dict, check
         product,
         verdict,
     )
+
+
+def apply_application_checks(result: Validation, checks: list):
+    """Apply shared deterministic overrides before deriving a supplier-independent verdict."""
+    for check in checks:
+        if check["outcome"] in {"fail", "unknown"}:
+            for existing in result.checks:
+                if existing.category == check["category"] and existing.outcome == "pass":
+                    existing.outcome = check["outcome"]
+                    existing.evidence = "Application override: " + check["evidence"]
+        result.checks.append(Check(**check))
+    failures = [
+        check
+        for check in result.checks
+        if check.category != "commercial" and check.outcome == "fail"
+    ]
+    if failures:
+        result.likely_bad = True
+    if any(check["outcome"] == "fail" for check in checks):
+        result.comment = "Known incompatibility: " + "; ".join(
+            check["evidence"] for check in checks if check["outcome"] == "fail"
+        )
+
+
+def validation_verdict(result: Validation, evidence: dict, product: dict) -> str:
+    """Keep technical conflicts, missing evidence, and commercial attention distinct."""
+    footprint = evidence["deterministic_footprint_match"]
+    verdict = "validated_match"
+    outcomes = [check.outcome for check in result.checks]
+    numeric = evidence["deterministic_value_check"]
+    if numeric["outcome"] == "fail" or any(
+        check.outcome == "fail" and check.category != "commercial" for check in result.checks
+    ):
+        verdict = "no_safe_match"
+    elif (
+        not footprint
+        or (
+            result.likely_bad
+            and not any(
+                check.category == "commercial" and check.outcome == "fail"
+                for check in result.checks
+            )
+        )
+        or "unknown" in outcomes
+        or result.uncertainties
+        or not checklist_complete(result, evidence)
+    ):
+        verdict = "needs_review"
+    elif product.get("needs_attention") or any(
+        check.outcome == "fail" and check.category == "commercial" for check in result.checks
+    ):
+        verdict = "needs_attention"
+    return verdict
 
 
 class Charge:
@@ -357,7 +379,11 @@ RESULT_COLUMNS = {
 
 def bom_fields(fields: dict) -> dict:
     """Keep prior selections, verdicts and review comments out of agent requirements."""
-    return {key: value for key, value in fields.items() if key not in RESULT_COLUMNS}
+    return {
+        key: value
+        for key, value in fields.items()
+        if key not in RESULT_COLUMNS and not key.startswith("JLCPCB ")
+    }
 
 
 def agent_product(product: dict) -> dict:

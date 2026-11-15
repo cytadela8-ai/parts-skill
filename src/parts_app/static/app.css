@@ -428,3 +428,40 @@ aside h2 .badge {
   overflow: auto;
   margin-bottom: 16px;
 }
+
+.supplier-choice {
+  display: grid;
+  grid-template-columns: minmax(220px, 340px) 1fr;
+  gap: 8px 24px;
+  align-items: center;
+  margin-bottom: 24px;
+}
+.supplier-choice label {
+  grid-column: 1 / -1;
+  font-size: 15px;
+  font-weight: 600;
+}
+#supplier-choice {
+  width: 100%;
+  min-height: 60px;
+  padding: 12px 18px;
+  border: 2px solid #214c3e;
+  font-size: 22px;
+  font-weight: 600;
+  color: #163d34;
+}
+#supplier-choice:focus-visible {
+  outline: 3px solid #b48124;
+  outline-offset: 3px;
+}
+#supplier-policy {
+  max-width: 65ch;
+  margin: 0;
+  color: #456154;
+  line-height: 1.6;
+}
+@media (max-width: 700px) {
+  .supplier-choice {
+    grid-template-columns: 1fr;
+  }
+}

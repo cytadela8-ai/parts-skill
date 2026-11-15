@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width" />
     <link rel="icon" href="data:," />
-    <title>Parts desk · TME</title>
+    <title>Parts desk</title>
     <link rel="stylesheet" href="/static/app.css" />
   </head>
   <body>
@@ -14,6 +14,16 @@
       <p>Find components. Check the evidence. Make the final call.</p>
     </header>
     <main>
+      <section class="supplier-choice">
+        <label for="supplier-choice">Search supplier</label>
+        <select id="supplier-choice">
+          <option value="tme">TME</option>
+          <option value="jlcpcb">JLCPCB assembly</option>
+        </select>
+        <p id="supplier-policy">
+          In-stock components only. Selections and reviews are saved separately.
+        </p>
+      </section>
       <section class="toolbar">
         <form id="upload">
           <label
@@ -71,7 +81,7 @@
                 <th></th>
                 <th><button id="sort">Reference ↕</button></th>
                 <th>Value / footprint</th>
-                <th>TME selection</th>
+                <th id="supplier-heading">TME selection</th>
                 <th>Human review</th>
                 <th>Agent checks</th>
               </tr>

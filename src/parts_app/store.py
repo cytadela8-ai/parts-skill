@@ -3,11 +3,13 @@
 import csv
 import io
 import json
-import math
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+
+from parts_app.csv_state import insert_row, jlc_export_fields, result_fields
+from parts_app.suppliers import supplier_name
 
 
 class Store:
@@ -36,6 +38,8 @@ class Store:
                     created TEXT DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            self.upgrade_suppliers(db)
             db.execute("UPDATE jobs SET state='interrupted' WHERE state='running'")
             db.execute("UPDATE runs SET state='interrupted' WHERE state='running'")
 
@@ -69,61 +73,43 @@ class Store:
         project = uuid.uuid4().hex
         with self.connect() as db:
             for position, fields in enumerate(rows):
-                if None in fields or any(value is None for value in fields.values()):
-                    raise ValueError(f"CSV row {position + 2} does not match the header.")
-                try:
-                    qty = int(fields["Qty"])
-                    if qty < 1:
-                        raise ValueError()
-                except ValueError as exc:
-                    raise ValueError(
-                        f"CSV row {position + 2}: Qty must be a positive integer."
-                    ) from exc
-                fields.setdefault("Final Item Count", str(max(qty + 1, math.ceil(qty * 1.15))))
-                status = fields.get("TME Match Status", "")
-                symbol = (
-                    fields.get("TME_SYMBOL", "").strip() or fields.get("TME Symbol", "").strip()
-                )
-                if status and status != "manually_provided":
-                    symbol = fields.get("TME Symbol", "").strip() or symbol
-                review = (
-                    status if status in ("approved", "not needed", "manually_substituted") else ""
-                )
-                if status == "not needed":
-                    fields["Final Item Count"] = "0"
-                if not status and symbol:
-                    status = "manually_provided"
-                db.execute(
-                    "INSERT INTO rows VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        uuid.uuid4().hex,
-                        project,
-                        position,
-                        0,
-                        json.dumps(fields),
-                        symbol,
-                        review,
-                        status,
-                        json.dumps(
-                            {
-                                "manual_origin": status == "manually_provided"
-                                or fields.get("Selection Origin") == "manual"
-                            }
-                        ),
-                        None,
-                        "Imported CSV has no stored validation evidence.",
-                    ),
-                )
+                validate_import_row(position, fields)
+                for supplier in ("tme", "jlcpcb"):
+                    insert_row(db, project, position, fields, supplier)
         return project
 
-    def rows(self, project: str | None = None) -> list[dict]:
-        with self.connect() as db:
-            records = (
-                db.execute("SELECT * FROM rows WHERE project=? ORDER BY position", (project,))
-                if project
-                else db.execute("SELECT * FROM rows ORDER BY project, position")
+    @staticmethod
+    def upgrade_suppliers(db):
+        """Extend existing databases atomically; original TME IDs and history stay intact."""
+        if "supplier" not in {r[1] for r in db.execute("PRAGMA table_info(rows)")}:
+            db.execute("ALTER TABLE rows ADD COLUMN supplier TEXT NOT NULL DEFAULT 'tme'")
+        if "supplier" not in {r[1] for r in db.execute("PRAGMA table_info(runs)")}:
+            db.execute("ALTER TABLE runs ADD COLUMN supplier TEXT NOT NULL DEFAULT 'tme'")
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS row_supplier ON rows(project,position,supplier)"
+        )
+        missing = db.execute(
+            "SELECT * FROM rows AS original WHERE supplier='tme' AND NOT EXISTS "
+            "(SELECT 1 FROM rows AS other WHERE other.project=original.project "
+            "AND other.position=original.position AND other.supplier='jlcpcb')"
+        ).fetchall()
+        for record in missing:
+            insert_row(
+                db, record["project"], record["position"], json.loads(record["fields"]), "jlcpcb"
             )
-            return [self.decode(row) for row in records]
+
+    def rows(self, project: str | None = None, *, supplier: str = "tme") -> list[dict]:
+        """Read one supplier's independent view of the shared BOM."""
+        supplier_name(supplier)
+        query = "SELECT * FROM rows WHERE supplier=?"
+        params = [supplier]
+        if project:
+            query += " AND project=?"
+            params.append(project)
+        with self.connect() as db:
+            return [
+                self.decode(row) for row in db.execute(query + " ORDER BY project,position", params)
+            ]
 
     @staticmethod
     def decode(record) -> dict:
@@ -158,15 +144,8 @@ class Store:
         if review == "not needed":
             fields["Final Item Count"] = "0"
         if review == "approved" and not selection:
-            raise ValueError("Choose a TME component before approving.")
-        evidence = changes.get("evidence", {} if changed else row["evidence"])
-        if changed:
-            evidence.pop("validation", None)
-        evidence["manual_origin"] = bool(row["evidence"].get("manual_origin"))
-        if review == "manually_substituted":
-            evidence["manual_origin"] = True
-        if changes.get("unlock"):
-            evidence["manual_origin"] = False
+            raise ValueError("Choose a supplier component before approving.")
+        evidence = edit_evidence(row, changes, changed, review)
         with self.connect() as db:
             cursor = db.execute(
                 """UPDATE rows SET revision=revision+1,fields=?,selection=?,
@@ -186,8 +165,36 @@ class Store:
             )
             if cursor.rowcount != 1:
                 raise ValueError("Row changed during this operation. Refresh and try again.")
+            self.sync_requirements(db, row, changes.get("fields", {}))
             self.event(db, "", row_id, "human_edit", changes)
         return self.row(row_id)
+
+    @staticmethod
+    def sync_requirements(db, row: dict, changes: dict):
+        """Shared BOM edits invalidate the peer's approval, evidence, and in-flight revision."""
+        from parts_app.procedures import bom_fields
+
+        shared = {
+            k: v
+            for k, v in bom_fields(changes).items()
+            if k != "Final Item Count" and row["fields"].get(k) != v
+        }
+        if not shared:
+            return
+        peer = db.execute(
+            "SELECT * FROM rows WHERE project=? AND position=? AND supplier!=?",
+            (row["project"], row["position"], row["supplier"]),
+        ).fetchone()
+        if peer is None:
+            return
+        fields = json.loads(peer["fields"]) | shared
+        evidence = {"manual_origin": json.loads(peer["evidence"]).get("manual_origin", False)}
+        db.execute(
+            "UPDATE rows SET fields=?,revision=revision+1,review='',verdict='needs_review',"
+            "confidence=NULL,uncertainty='BOM requirements changed; validate again.',"
+            "evidence=? WHERE id=?",
+            (json.dumps(fields), json.dumps(evidence), peer["id"]),
+        )
 
     @staticmethod
     def event(db, run: str, row_id: str, kind: str, payload: dict):
@@ -196,27 +203,42 @@ class Store:
             (run, row_id, kind, json.dumps(payload)),
         )
 
-    def export_csv(self, project: str, basket: bool = False) -> str:
-        """Export preserved BOM fields with current review results or ordering quantities."""
-        rows = self.rows(project)
+    def export_csv(self, project: str, basket: bool = False, *, supplier: str = "tme") -> str:
+        """Export both result namespaces together, or one supplier's approved order list."""
+        supplier_name(supplier)
+        with self.connect() as db:
+            records = [
+                self.decode(r)
+                for r in db.execute(
+                    "SELECT * FROM rows WHERE project=? ORDER BY position", (project,)
+                )
+            ]
+        target = supplier if basket else "tme"
+        rows = [r for r in records if r["supplier"] == target]
+        peers = {r["position"]: r for r in records if r["supplier"] == "jlcpcb"}
         exported = []
+        charged = set()
         for row in rows:
-            fields = row["fields"] | {
-                "TME Symbol": row["selection"],
-                "Selection Origin": "manual" if row["evidence"].get("manual_origin") else "agent",
-                "TME Match Status": row["review"] or row["verdict"],
-                "Validation Confidence": "" if row["confidence"] is None else row["confidence"],
-                "Validation Uncertainty": row["uncertainty"],
-            }
             if basket:
                 if row["review"] == "not needed":
                     continue
                 if row["review"] != "approved" or not row["selection"]:
                     raise ValueError("Approve all needed rows before exporting the basket.")
-                fields = {
-                    "TME Symbol": row["selection"],
-                    "Count": fields.get("Order Qty", fields["Final Item Count"]),
-                }
+                if supplier == "jlcpcb":
+                    fields = {
+                        "JLCPCB Part Number": row["selection"],
+                        "Count": row["fields"].get(
+                            "JLCPCB Order Qty", row["fields"]["Final Item Count"]
+                        ),
+                        "Reference": row["fields"]["Reference"],
+                    }
+                else:
+                    fields = {
+                        "TME Symbol": row["selection"],
+                        "Count": row["fields"].get("Order Qty", row["fields"]["Final Item Count"]),
+                    }
+            else:
+                fields = result_fields(row) | jlc_export_fields(peers[row["position"]], charged)
             exported.append(fields)
         headers = list(dict.fromkeys(key for row in exported for key in row))
         output = io.StringIO()
@@ -224,3 +246,28 @@ class Store:
         writer.writeheader()
         writer.writerows(exported)
         return output.getvalue()
+
+
+def validate_import_row(position: int, fields: dict):
+    """Reject misaligned records and invalid BOM counts before creating supplier states."""
+    if None in fields or any(value is None for value in fields.values()):
+        raise ValueError(f"CSV row {position + 2} does not match the header.")
+    try:
+        qty = int(fields["Qty"])
+        if qty < 1:
+            raise ValueError()
+    except ValueError as exc:
+        raise ValueError(f"CSV row {position + 2}: Qty must be a positive integer.") from exc
+
+
+def edit_evidence(row: dict, changes: dict, changed: bool, review: str) -> dict:
+    """Keep selection provenance while removing invalidated validation evidence."""
+    evidence = changes.get("evidence", {} if changed else row["evidence"])
+    if changed:
+        evidence.pop("validation", None)
+    evidence["manual_origin"] = bool(row["evidence"].get("manual_origin"))
+    if review == "manually_substituted":
+        evidence["manual_origin"] = True
+    if changes.get("unlock"):
+        evidence["manual_origin"] = False
+    return evidence

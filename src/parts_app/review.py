@@ -20,15 +20,16 @@ class ProductCache:
         """Read a product without modifying row revisions, approvals or validation."""
         symbol = row["selection"]
         if not symbol:
-            raise ValueError("Choose a TME component before loading supplier data.")
+            raise ValueError("Choose a supplier component before loading supplier data.")
         quantity = max(1, int(row["fields"]["Final Item Count"]))
-        key = (symbol, quantity)
+        key = (row.get("supplier", "tme"), symbol, quantity)
         with self.lock:
             cached = self.items.get(key)
             if cached and time.monotonic() - cached[0] < 900:
                 self.items.move_to_end(key)
                 return cached[1]
-            product = self.loader(symbol, quantity, allow_unpriced=True)
+            options = {"supplier": "jlcpcb"} if row.get("supplier") == "jlcpcb" else {}
+            product = self.loader(symbol, quantity, allow_unpriced=True, **options)
             self.items[key] = (time.monotonic(), product)
             self.items.move_to_end(key)
             while len(self.items) > 128:

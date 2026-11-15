@@ -12,6 +12,7 @@ from parts_app import tme
 from parts_app.procedures import fetch
 from parts_app.review import ProductCache, row_review
 from parts_app.store import Store
+from parts_app.suppliers import supplier_name
 from parts_app.worker import Worker, product_fields
 
 
@@ -24,45 +25,13 @@ def create_app(path: Path, *, allow_remote: bool = False) -> Flask:
     products = ProductCache(lambda *args, **kwargs: fetch(*args, **kwargs))
     app.extensions.update(parts_store=store, parts_worker=worker)
 
-    @app.before_request
-    def local_requests():
-        if not allow_remote and request.host.split(":")[0] not in ("127.0.0.1", "localhost"):
-            return jsonify(error="Use localhost to access this local application."), 403
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
-            origin = request.headers.get("Origin")
-            if origin and origin != request.host_url.rstrip("/"):
-                return jsonify(error="Cross-origin changes are not allowed."), 403
-        return None
-
-    @app.errorhandler(tme.TmeError)
-    @app.errorhandler(UnicodeDecodeError)
-    @app.errorhandler(TypeError)
-    @app.errorhandler(KeyError)
-    @app.errorhandler(ValueError)
-    def invalid(exc):
-        return jsonify(error=str(exc)), 422
+    register_security(app, allow_remote)
 
     @app.get("/")
     def index():
         return render_template("index.html")
 
-    @app.get("/api/state")
-    def state():
-        with store.connect() as db:
-            runs = [dict(row) for row in db.execute("SELECT * FROM runs ORDER BY rowid DESC")]
-            jobs = [dict(row) for row in db.execute("SELECT * FROM jobs ORDER BY id DESC")]
-            events = [
-                dict(row) for row in db.execute("SELECT * FROM events ORDER BY id DESC LIMIT 200")
-            ]
-            rows = [row_review(row, db) for row in store.rows()]
-            spend = {}
-            for cost in db.execute(
-                "SELECT rows.project, events.payload FROM events "
-                "JOIN rows ON rows.id=events.row_id WHERE events.kind='model_cost'"
-            ):
-                project = cost["project"]
-                spend[project] = spend.get(project, 0) + json.loads(cost["payload"])["usd"]
-        return jsonify(rows=rows, runs=runs, jobs=jobs, events=events, spend=spend)
+    register_state(app, store)
 
     @app.get("/api/rows/<row_id>/product")
     def product(row_id):
@@ -89,19 +58,91 @@ def create_app(path: Path, *, allow_remote: bool = False) -> Flask:
 
     register_edits(app, store)
 
+    register_exports(app, store)
+
+    register_backup(app, store)
+    register_mapping(app, store)
+
+    return app
+
+
+def register_security(app, allow_remote: bool):
+    @app.before_request
+    def local_requests():
+        if not allow_remote and request.host.split(":")[0] not in ("127.0.0.1", "localhost"):
+            return jsonify(error="Use localhost to access this local application."), 403
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("Origin")
+            if origin and origin != request.host_url.rstrip("/"):
+                return jsonify(error="Cross-origin changes are not allowed."), 403
+        return None
+
+    @app.errorhandler(tme.TmeError)
+    @app.errorhandler(UnicodeDecodeError)
+    @app.errorhandler(TypeError)
+    @app.errorhandler(KeyError)
+    @app.errorhandler(ValueError)
+    def invalid(exc):
+        return jsonify(error=str(exc)), 422
+
+
+def register_exports(app, store):
     @app.get("/api/export/<project>.csv")
     def export(project):
-        content = store.export_csv(project, basket=request.args.get("basket") == "1")
+        supplier = request.args.get("supplier", "tme")
+        supplier_name(supplier)
+        basket = request.args.get("basket") == "1"
+        if basket and supplier == "jlcpcb":
+            check_jlc_basket(store.rows(project, supplier=supplier))
+        content = store.export_csv(project, basket=basket, supplier=supplier)
         return Response(
             content,
             mimetype="text/csv",
             headers={"Content-Disposition": 'attachment; filename="parts.csv"'},
         )
 
-    register_backup(app, store)
-    register_mapping(app, store)
 
-    return app
+def register_state(app, store):
+    @app.get("/api/state")
+    def state():
+        supplier = request.args.get("supplier", "tme")
+        supplier_name(supplier)
+        with store.connect() as db:
+            runs = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT * FROM runs WHERE supplier=? ORDER BY rowid DESC", (supplier,)
+                )
+            ]
+            jobs = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT jobs.* FROM jobs JOIN runs ON runs.id=jobs.run "
+                    "WHERE runs.supplier=? ORDER BY jobs.id DESC",
+                    (supplier,),
+                )
+            ]
+            events = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT events.* FROM events LEFT JOIN rows ON rows.id=events.row_id "
+                    "WHERE rows.supplier=? OR events.row_id='' ORDER BY events.id DESC LIMIT 200",
+                    (supplier,),
+                )
+            ]
+            rows = [row_review(row, db) for row in store.rows(supplier=supplier)]
+            spend = {}
+            for cost in db.execute(
+                "SELECT rows.project, events.payload FROM events "
+                "JOIN rows ON rows.id=events.row_id WHERE events.kind='model_cost' "
+                "AND rows.supplier=?",
+                (supplier,),
+            ):
+                project = cost["project"]
+                spend[project] = spend.get(project, 0) + json.loads(cost["payload"])["usd"]
+        return jsonify(
+            supplier=supplier, rows=rows, runs=runs, jobs=jobs, events=events, spend=spend
+        )
 
 
 def register_edits(app, store):
@@ -112,11 +153,17 @@ def register_edits(app, store):
             raise TypeError("Expected a row update object.")
         fields = data.get("fields", {})
         row = store.row(row_id)
+        if data.get("review") == "approved" and row["supplier"] == "jlcpcb":
+            fetch_for_row(
+                row,
+                row["selection"],
+                int(fields.get("Final Item Count", row["fields"]["Final Item Count"])),
+            )
         if "Final Item Count" in fields and row["selection"]:
             quantity = int(fields["Final Item Count"])
             if quantity < 1:
                 raise ValueError("Use Not needed to exclude a row.")
-            product = fetch(row["selection"], quantity)
+            product = fetch_for_row(row, row["selection"], quantity)
             data["fields"] = fields | product_fields(product)
             data["evidence"] = {"product": product}
         return jsonify(row=store.edit(row_id, int(data["revision"]), data))
@@ -125,7 +172,9 @@ def register_edits(app, store):
     def substitute(row_id):
         data = request.get_json()
         row = store.row(row_id)
-        product = fetch(str(data["symbol"]).strip(), int(row["fields"]["Final Item Count"]))
+        product = fetch_for_row(
+            row, str(data["symbol"]).strip(), int(row["fields"]["Final Item Count"])
+        )
         return jsonify(
             row=store.edit(
                 row_id,
@@ -140,6 +189,28 @@ def register_edits(app, store):
         )
 
 
+def fetch_for_row(row: dict, symbol: str, quantity: int) -> dict:
+    """Bind supplier reads to immutable row identity, not the browser's current select."""
+    if row["supplier"] == "jlcpcb":
+        return fetch(symbol, quantity, supplier="jlcpcb")
+    return fetch(symbol, quantity)
+
+
+def check_jlc_basket(rows: list[dict]):
+    """Recheck combined quantities of repeated C-numbers before exporting an order."""
+    quantities = {}
+    for row in rows:
+        if row["review"] == "not needed":
+            continue
+        if row["review"] != "approved" or not row["selection"]:
+            raise ValueError("Approve all needed rows before exporting the basket.")
+        code = row["selection"]
+        count = int(row["fields"].get("JLCPCB Order Qty", row["fields"]["Final Item Count"]))
+        quantities[code] = quantities.get(code, 0) + count
+    for code, quantity in quantities.items():
+        fetch(code, quantity, supplier="jlcpcb")
+
+
 def register_mapping(app, store):
     @app.post("/api/rows/<row_id>/mapping")
     def accept_mapping(row_id):
@@ -150,7 +221,9 @@ def register_mapping(app, store):
         if not constraints or any("height" in item[1].lower() for item in constraints):
             raise ValueError("No acceptable footprint constraints were proposed.")
         if not tme.has_footprint_options(product.get("parameters", []), proposal):
-            raise ValueError("Proposed constraints do not match the downloaded TME parameters.")
+            raise ValueError(
+                "Proposed constraints do not match the downloaded supplier parameters."
+            )
         revision = int(request.get_json()["revision"])
         return jsonify(
             row=store.edit(
