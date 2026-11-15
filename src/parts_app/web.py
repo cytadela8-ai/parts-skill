@@ -1,4 +1,7 @@
-"""Local browser UI and atomic HTTP operations; credentials remain server-side."""
+"""Local browser UI and atomic HTTP operations; credentials remain server-side.
+
+Templates reload on change so long-running local servers serve current HTML alongside static JS.
+"""
 
 import argparse
 import json
@@ -20,6 +23,7 @@ def create_app(path: Path, *, allow_remote: bool = False) -> Flask:
     """Create the local parts application using a portable SQLite project database."""
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+    app.config["TEMPLATES_AUTO_RELOAD"] = True
     store = Store(path)
     worker = Worker(store)
     products = ProductCache(lambda *args, **kwargs: fetch(*args, **kwargs))

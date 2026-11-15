@@ -363,3 +363,21 @@ def test_agents_never_receive_previous_review_answers():
         }
     )
     assert result == {"Value": "10k", "Opis": "Resistor"}
+
+
+def test_page_reloads_changed_template_without_restarting_server(tmp_path):
+    from jinja2 import DictLoader
+
+    app = create_app(tmp_path / "templates.sqlite3")
+    loader = DictLoader({"index.html": '<h1 id="original">Original table</h1>'})
+    app.jinja_loader = loader
+    client = app.test_client()
+    try:
+        assert b'id="original"' in client.get("/").data
+        loader.mapping["index.html"] = '<h1 id="unit-heading">Updated table</h1>'
+        response = client.get("/")
+        assert response.status_code == 200
+        assert b'id="unit-heading"' in response.data
+        assert b'id="original"' not in response.data
+    finally:
+        app.extensions["parts_worker"].pool.shutdown(wait=True)
