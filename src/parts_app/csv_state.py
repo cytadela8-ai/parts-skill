@@ -25,7 +25,7 @@ def basket_entries(rows: list[dict], supplier: str) -> tuple[list[tuple[str, int
         if not row["selection"]:
             missing += 1
             continue
-        if row["review"] != "approved":
+        if row["review"] not in ("approved", "manually_substituted"):
             unapproved += 1
         reference = fields["Reference"]
         try:

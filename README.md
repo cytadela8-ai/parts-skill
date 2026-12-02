@@ -240,7 +240,8 @@ Available Qty, Excess Qty, URL, Manufacturer Part Number, and Validation Uncerta
 with `JLCPCB `. Reimport restores both suppliers' selection provenance and statuses. CSVs do not
 restore downloaded API evidence; database backups preserve it. **Basket CSV** uses the BOM and
 supplier selected when you click it. Accept the warning to include unapproved selections and skip
-needed rows without a supplier part. Rows marked not needed or with zero final quantity are omitted.
+needed rows without a supplier part. Manually substituted parts count as approved for this export.
+Rows marked not needed or with zero final quantity are omitted.
 
 The [TME Quick Buy upload guide](https://www.tme.eu/en/help/1753/uploading-products-from-a-file/)
 specifies the product symbol and quantity on each line. The TME basket CSV has two comma-separated

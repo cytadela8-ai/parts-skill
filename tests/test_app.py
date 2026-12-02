@@ -113,6 +113,20 @@ def test_basket_requires_at_least_one_orderable_selection(tmp_path):
     assert "Choose a supplier part" in response.json["error"]
 
 
+def test_basket_accepts_manually_substituted_parts_without_warning(tmp_path):
+    app = create_app(tmp_path / "basket.sqlite3")
+    store = app.extensions["parts_store"]
+    project = store.import_csv(BOM)
+    row = store.rows(project)[0]
+    store.edit(row["id"], 0, {"selection": "MANUAL-PART", "review": "manually_substituted"})
+
+    response = app.test_client().get(f"/api/export/{project}.csv?basket=1")
+
+    assert response.status_code == 200
+    assert response.text == "MANUAL-PART,12\r\n"
+    assert store.row(row["id"])["review"] == "manually_substituted"
+
+
 def setup_run(store):
     project = store.import_csv(BOM)
     row = store.rows(project)[0]
