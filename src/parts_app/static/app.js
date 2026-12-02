@@ -5,6 +5,7 @@ let project = "",
   active = "",
   anchor = "",
   descending = false,
+  sortColumn = "reference",
   detailRevision = "";
 const selected = new Set();
 let lastRefresh = 0;
@@ -60,12 +61,61 @@ function visible() {
         row.project === project &&
         JSON.stringify(row).toLowerCase().includes($("filter").value.toLowerCase()),
     )
-    .sort(
-      (a, b) =>
-        (descending ? -1 : 1) *
-        a.fields.Reference.localeCompare(b.fields.Reference, undefined, { numeric: true }),
-    );
+    .sort(compareRows);
 }
+function numberOrNull(value) {
+  if (value == null || String(value).trim() === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : null;
+}
+function commercial(row) {
+  const usd = supplier === "jlcpcb";
+  const product = row.evidence?.product || {};
+  const unit = numberOrNull(
+    row.fields[usd ? "JLCPCB Unit Price USD" : "Unit Price PLN"] ??
+      product[usd ? "unit_price" : "unit_price_pln"],
+  );
+  const total = numberOrNull(
+    row.fields[usd ? "JLCPCB Line Total USD" : "Line Total PLN"] ??
+      product[usd ? "line_total" : "line_total_pln"],
+  );
+  return row.selection ? { unit, total } : { unit: null, total: null };
+}
+function sortValue(row) {
+  const values = {
+    reference: row.fields.Reference,
+    value: `${row.fields.Value || ""} ${row.fields.Footprint || ""}`,
+    selection: row.selection,
+    review: row.review || "Not reviewed",
+    checks: row.compatibility,
+    quantity: numberOrNull(row.fields["Final Item Count"]),
+    ...commercial(row),
+  };
+  return values[sortColumn];
+}
+function compareRows(a, b) {
+  const left = sortValue(a);
+  const right = sortValue(b);
+  if (left == null || right == null) {
+    if (left !== right) return left == null ? 1 : -1;
+  } else {
+    const order =
+      typeof left === "number"
+        ? left - right
+        : String(left).localeCompare(String(right), undefined, { numeric: true });
+    if (order) return (descending ? -1 : 1) * order;
+  }
+  return a.position - b.position || a.id.localeCompare(b.id);
+}
+function formatCost(value) {
+  return value === null
+    ? "—"
+    : value.toLocaleString(undefined, {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 6,
+      });
+}
+
 async function refresh() {
   const expected = supplier;
   const sequence = ++refreshSequence;
@@ -88,8 +138,23 @@ async function refresh() {
   $("project").value = project;
   render();
 }
-function render() {
+function updateTableLayout() {
   $("supplier-heading").textContent = `${supplierName()} selection`;
+  const currency = supplier === "jlcpcb" ? "USD" : "PLN";
+  $("unit-heading").textContent = `Item cost (${currency})`;
+  $("total-heading").textContent = `Total cost (${currency})`;
+  const detailsOpen = data.rows.some((row) => row.id === active && row.project === project);
+  $("detail").hidden = !detailsOpen;
+  document.querySelector(".layout").classList.toggle("details-open", detailsOpen);
+  for (const header of document.querySelectorAll("[data-sort]")) {
+    header.parentElement.setAttribute(
+      "aria-sort",
+      header.dataset.sort === sortColumn ? (descending ? "descending" : "ascending") : "none",
+    );
+  }
+}
+function render() {
+  updateTableLayout();
   $("procedure").querySelector('[value="search"]').textContent = `Search ${supplierName()}`;
   const rows = visible();
   $("rows").replaceChildren();
@@ -127,7 +192,7 @@ function render() {
     ref.append(
       button(row.fields.Reference, () => {
         active = row.id;
-        detail();
+        render();
       }),
     );
     ref.className = "reference";
@@ -150,6 +215,21 @@ function render() {
       node("td"),
     );
     tr.lastChild.append(badge(row.compatibility));
+    const costs = commercial(row);
+    for (const value of [
+      row.fields["Final Item Count"],
+      formatCost(costs.unit),
+      formatCost(costs.total),
+    ]) {
+      const cell = node("td", value);
+      cell.className = "supplemental numeric";
+      tr.append(cell);
+    }
+    tr.onclick = (event) => {
+      if (event.target.closest("input, button, a")) return;
+      active = row.id;
+      render();
+    };
     if (row.id === active) tr.classList.add("active-row");
     $("rows").append(tr);
   }
@@ -611,7 +691,16 @@ function detail() {
   const panel = $("detail");
   const title = node("h2", row.fields.Reference);
   title.append(badge(row.compatibility));
-  panel.replaceChildren(title);
+  const close = button("×", () => {
+    active = "";
+    detailRevision = "";
+    render();
+    document.querySelector(".reference button")?.focus();
+  });
+  close.className = "close-details";
+  close.setAttribute("aria-label", "Close row details");
+  close.title = "Close row details";
+  panel.replaceChildren(close, title);
   const comparison = node("div");
   comparison.className = "comparison";
   const kicad = node("section");
@@ -762,10 +851,13 @@ $("project").onchange = () => {
   render();
 };
 $("filter").oninput = render;
-$("sort").onclick = () => {
-  descending = !descending;
-  render();
-};
+for (const header of document.querySelectorAll("[data-sort]")) {
+  header.onclick = () => {
+    descending = header.dataset.sort === sortColumn ? !descending : false;
+    sortColumn = header.dataset.sort;
+    render();
+  };
+}
 $("all").onclick = () => {
   for (const row of visible()) selected.add(row.id);
   render();

@@ -86,7 +86,7 @@ a {
 }
 .layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
 }
 .table-wrap {
@@ -191,7 +191,6 @@ a:focus-visible {
 }
 /* Review uses adjacent property sheets; status always includes text as well as color. */
 .layout {
-  grid-template-columns: minmax(480px, 0.85fr) minmax(600px, 1.15fr);
   align-items: start;
 }
 .reference {
@@ -463,5 +462,54 @@ aside h2 .badge {
 @media (max-width: 700px) {
   .supplier-choice {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Commercial columns give way to the evidence panel. */
+.layout.details-open {
+  grid-template-columns: minmax(480px, 0.85fr) minmax(600px, 1.15fr);
+}
+.details-open .supplemental,
+[hidden] {
+  display: none;
+}
+.layout:not(.details-open) .table-wrap th {
+  width: auto;
+}
+.layout:not(.details-open) .table-wrap th:first-child {
+  width: 36px;
+}
+.layout:not(.details-open) .table-wrap > table {
+  min-width: 940px;
+}
+.numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.table-wrap th button {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: inherit;
+  font-weight: 600;
+}
+th[aria-sort="none"] button::after {
+  content: " ↕";
+}
+th[aria-sort="ascending"] button::after {
+  content: " ↑";
+}
+th[aria-sort="descending"] button::after {
+  content: " ↓";
+}
+.close-details {
+  float: right;
+  font-size: 20px;
+  line-height: 1;
+}
+@media (max-width: 1250px) {
+  .layout.details-open {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

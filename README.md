@@ -52,6 +52,12 @@ all interfaces. Mutation-origin checks remain active. Keys remain on the server.
    **Back up project database** downloads full state, evidence and history. To restore, launch
    with `--database /path/to/downloaded/parts.sqlite3`. A CSV alone cannot restore API evidence.
 
+Click any data column header to sort; click again to reverse direction. Close row details with
+**×** to expand the table and show final quantity, item cost, and total cost. Click a row to reopen
+details; the extra columns hide while details are open. Costs use saved supplier pricing (PLN for
+TME, USD for JLCPCB). Unknown prices show **—** and sort last. JLCPCB line totals include a loading
+fee per part; CSV export allocates that fee once per distinct part.
+
 API failures are visible per job. Pause prevents further requests; in-flight calls can finish and
 cost money. Cancel prevents publishing subsequent results. Interrupted jobs require explicit
 resume after restart. Uncertain timeout charges remain reserved. Failed jobs require a fresh run.

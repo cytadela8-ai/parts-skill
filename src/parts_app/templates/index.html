@@ -79,17 +79,24 @@
             <thead>
               <tr>
                 <th></th>
-                <th><button id="sort">Reference ↕</button></th>
-                <th>Value / footprint</th>
-                <th id="supplier-heading">TME selection</th>
-                <th>Human review</th>
-                <th>Agent checks</th>
+                <th><button data-sort="reference">Reference</button></th>
+                <th><button data-sort="value">Value / footprint</button></th>
+                <th><button data-sort="selection" id="supplier-heading">TME selection</button></th>
+                <th><button data-sort="review">Human review</button></th>
+                <th><button data-sort="checks">Agent checks</button></th>
+                <th class="supplemental"><button data-sort="quantity">Quantity</button></th>
+                <th class="supplemental">
+                  <button data-sort="unit" id="unit-heading">Item cost</button>
+                </th>
+                <th class="supplemental">
+                  <button data-sort="total" id="total-heading">Total cost</button>
+                </th>
               </tr>
             </thead>
             <tbody id="rows"></tbody>
           </table>
         </section>
-        <aside id="detail">
+        <aside id="detail" hidden>
           <p class="muted">Select a component to inspect its evidence and review it.</p>
         </aside>
       </div>
