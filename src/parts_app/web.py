@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from flask import Flask, Response, jsonify, render_template, request
 
 from parts_app import tme
+from parts_app.csv_state import basket_csv, basket_entries
 from parts_app.procedures import fetch
 from parts_app.review import ProductCache, row_review
 from parts_app.store import Store
@@ -95,14 +96,28 @@ def register_exports(app, store):
     def export(project):
         supplier = request.args.get("supplier", "tme")
         supplier_name(supplier)
-        basket = request.args.get("basket") == "1"
-        if basket and supplier == "jlcpcb":
-            check_jlc_basket(store.rows(project, supplier=supplier))
-        content = store.export_csv(project, basket=basket, supplier=supplier)
+        filename = "parts.csv"
+        if request.args.get("basket") == "1":
+            rows = store.rows(project, supplier=supplier)
+            if not rows:
+                raise ValueError("Selected BOM no longer exists.")
+            entries, warning = basket_entries(rows, supplier)
+            if not entries:
+                raise ValueError(
+                    "Choose a supplier part with a positive quantity before exporting."
+                )
+            if warning and request.args.get("allow_unreviewed") != "1":
+                return jsonify(error=warning), 409
+            if supplier == "jlcpcb":
+                check_jlc_basket(entries)
+            content = basket_csv(entries, supplier)
+            filename = f"{supplier}-basket.csv"
+        else:
+            content = store.export_csv(project)
         return Response(
             content,
             mimetype="text/csv",
-            headers={"Content-Disposition": 'attachment; filename="parts.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
 
@@ -200,16 +215,10 @@ def fetch_for_row(row: dict, symbol: str, quantity: int) -> dict:
     return fetch(symbol, quantity)
 
 
-def check_jlc_basket(rows: list[dict]):
+def check_jlc_basket(entries: list[tuple[str, int, str]]):
     """Recheck combined quantities of repeated C-numbers before exporting an order."""
     quantities = {}
-    for row in rows:
-        if row["review"] == "not needed":
-            continue
-        if row["review"] != "approved" or not row["selection"]:
-            raise ValueError("Approve all needed rows before exporting the basket.")
-        code = row["selection"]
-        count = int(row["fields"].get("JLCPCB Order Qty", row["fields"]["Final Item Count"]))
+    for code, count, _ in entries:
         quantities[code] = quantities.get(code, 0) + count
     for code, quantity in quantities.items():
         fetch(code, quantity, supplier="jlcpcb")

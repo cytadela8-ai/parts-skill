@@ -235,7 +235,7 @@ function render() {
   }
   $("selection").textContent = `${selected.size} selected`;
   $("export").href = `/api/export/${project}.csv`;
-  $("basket").href = `/api/export/${project}.csv?basket=1&supplier=${supplier}`;
+  $("basket").disabled = !project || $("basket").getAttribute("aria-busy") === "true";
   renderRuns();
   void prefetchProducts();
   $("events").textContent = data.events
@@ -850,6 +850,33 @@ $("project").onchange = () => {
   active = "";
   render();
 };
+$("basket").onclick = safe(async () => {
+  const bom = $("project").value;
+  const target = $("supplier-choice").value;
+  if (!bom) return;
+  const control = $("basket");
+  control.disabled = true;
+  control.setAttribute("aria-busy", "true");
+  const url = `/api/export/${encodeURIComponent(bom)}.csv?basket=1&supplier=${target}`;
+  try {
+    let response = await fetch(url);
+    if (response.status === 409) {
+      const { error } = await response.json();
+      if (!window.confirm(error)) return;
+      response = await fetch(`${url}&allow_unreviewed=1`);
+    }
+    if (!response.ok) throw new Error((await response.json()).error || "Basket export failed.");
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const link = node("a");
+    link.href = objectUrl;
+    link.download = `${target}-basket.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  } finally {
+    control.removeAttribute("aria-busy");
+    control.disabled = !$("project").value;
+  }
+});
 $("filter").oninput = render;
 for (const header of document.querySelectorAll("[data-sort]")) {
   header.onclick = () => {

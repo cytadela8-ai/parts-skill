@@ -203,9 +203,8 @@ class Store:
             (run, row_id, kind, json.dumps(payload)),
         )
 
-    def export_csv(self, project: str, basket: bool = False, *, supplier: str = "tme") -> str:
-        """Export both result namespaces together, or one supplier's approved order list."""
-        supplier_name(supplier)
+    def export_csv(self, project: str) -> str:
+        """Export the selected BOM with both supplier result namespaces."""
         with self.connect() as db:
             records = [
                 self.decode(r)
@@ -213,33 +212,12 @@ class Store:
                     "SELECT * FROM rows WHERE project=? ORDER BY position", (project,)
                 )
             ]
-        target = supplier if basket else "tme"
-        rows = [r for r in records if r["supplier"] == target]
+        rows = [r for r in records if r["supplier"] == "tme"]
         peers = {r["position"]: r for r in records if r["supplier"] == "jlcpcb"}
-        exported = []
-        charged = set()
-        for row in rows:
-            if basket:
-                if row["review"] == "not needed":
-                    continue
-                if row["review"] != "approved" or not row["selection"]:
-                    raise ValueError("Approve all needed rows before exporting the basket.")
-                if supplier == "jlcpcb":
-                    fields = {
-                        "JLCPCB Part Number": row["selection"],
-                        "Count": row["fields"].get(
-                            "JLCPCB Order Qty", row["fields"]["Final Item Count"]
-                        ),
-                        "Reference": row["fields"]["Reference"],
-                    }
-                else:
-                    fields = {
-                        "TME Symbol": row["selection"],
-                        "Count": row["fields"].get("Order Qty", row["fields"]["Final Item Count"]),
-                    }
-            else:
-                fields = result_fields(row) | jlc_export_fields(peers[row["position"]], charged)
-            exported.append(fields)
+        charged: set[str] = set()
+        exported = [
+            result_fields(row) | jlc_export_fields(peers[row["position"]], charged) for row in rows
+        ]
         headers = list(dict.fromkeys(key for row in exported for key in row))
         output = io.StringIO()
         writer = csv.DictWriter(output, fieldnames=headers)

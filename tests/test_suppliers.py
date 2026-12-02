@@ -294,21 +294,28 @@ def test_jlc_order_export_rechecks_combined_stock_and_cannot_change_tme(tmp_path
 
     app = create_app(tmp_path / "order.sqlite3")
     store = app.extensions["parts_store"]
-    project = store.import_csv(BOM)
-    jlc = store.rows(project, supplier="jlcpcb")[0]
+    project = store.import_csv(BOM + BOM.splitlines(keepends=True)[1].replace(b"R1,", b"R2,", 1))
+    jlc, unapproved = store.rows(project, supplier="jlcpcb")
     tme = store.rows(project)[0]
     store.edit(jlc["id"], 0, {"selection": "C25804", "review": "approved"})
+    store.edit(unapproved["id"], 0, {"selection": "C25804"})
     client = app.test_client()
+    url = f"/api/export/{project}.csv?basket=1&supplier=jlcpcb"
     with patch("parts_app.web.fetch", side_effect=jlcpcb.UnavailablePart("Stock unavailable")):
-        response = client.get(f"/api/export/{project}.csv?basket=1&supplier=jlcpcb")
+        assert client.get(url).status_code == 409
+        response = client.get(url + "&allow_unreviewed=1")
     assert response.status_code == 422
     assert "Stock unavailable" in response.json["error"]
     assert store.row(tme["id"]) == tme
     with patch("parts_app.web.fetch", return_value=jlcpcb.normalize(raw_part(), 12)) as fetch:
-        response = client.get(f"/api/export/{project}.csv?basket=1&supplier=jlcpcb")
+        response = client.get(url + "&allow_unreviewed=1")
     assert response.status_code == 200
-    assert "JLCPCB Part Number" in response.text
-    fetch.assert_called_once_with("C25804", 12, supplier="jlcpcb")
+    assert response.text.splitlines() == [
+        "JLCPCB Part Number,Count,Reference",
+        "C25804,12,R1",
+        "C25804,12,R2",
+    ]
+    fetch.assert_called_once_with("C25804", 24, supplier="jlcpcb")
     app.extensions["parts_worker"].pool.shutdown(wait=True)
 
 

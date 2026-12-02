@@ -57,16 +57,13 @@ def test_semicolon_grouped_and_manual_import(store):
     assert row["fields"]["Opis"] == "resistor; note"
 
 
-def test_human_revision_and_basket_protection(store):
+def test_human_revision_and_approval_invalidation(store):
     project = store.import_csv(BOM)
     row = store.rows(project)[0]
-    with pytest.raises(ValueError, match="Approve"):
-        store.export_csv(project, True)
     store.edit(row["id"], 0, {"selection": "TEST"})
     with pytest.raises(ValueError, match="changed"):
         store.edit(row["id"], 0, {"review": "approved"})
     store.edit(row["id"], 1, {"review": "approved"})
-    assert "TEST,12" in store.export_csv(project, True)
     changed = store.edit(row["id"], 2, {"fields": {"Value": "20k"}})
     assert changed["review"] == ""
     assert changed["verdict"] == "candidate_unreviewed"
@@ -79,7 +76,41 @@ def test_not_needed_and_missing_symbol_approval(store):
         store.edit(row["id"], 0, {"review": "approved"})
     updated = store.edit(row["id"], 0, {"review": "not needed"})
     assert updated["fields"]["Final Item Count"] == "0"
-    assert "R1" not in store.export_csv(project, True)
+
+
+def test_basket_exports_only_the_selected_bom_after_confirmation(tmp_path):
+    app = create_app(tmp_path / "basket.sqlite3")
+    store = app.extensions["parts_store"]
+    older = store.import_csv(
+        b"Reference,Value,Footprint,Qty,TME_SYMBOL,Final Item Count,Order Qty,TME Match Status\n"
+        b'"R1,R2",10k,0805,2,OLD-PART,3,5,\n'
+        b"R3,10k,0805,1,,2,,\n"
+        b"R4,10k,0805,1,SKIP,0,9,not needed\n"
+        b"R5,10k,0805,1,ZERO,0,9,approved\n"
+    )
+    newer = store.import_csv(BOM)
+    row = store.rows(newer)[0]
+    store.edit(row["id"], 0, {"selection": "NEW-PART", "review": "approved"})
+    client = app.test_client()
+    url = f"/api/export/{older}.csv?basket=1"
+    warning = client.get(url)
+    assert warning.status_code == 409
+    assert "1 unapproved" in warning.json["error"]
+    assert "skips 1 needed row(s) without a supplier part" in warning.json["error"]
+    response = client.get(url + "&allow_unreviewed=1")
+    assert response.status_code == 200
+    assert response.text == "OLD-PART,5\r\n"
+    assert store.rows(older)[0]["review"] == ""
+    assert client.get(f"/api/export/{newer}.csv?basket=1").text == "NEW-PART,12\r\n"
+    assert client.get("/api/export/unknown.csv?basket=1&allow_unreviewed=1").status_code == 422
+
+
+def test_basket_requires_at_least_one_orderable_selection(tmp_path):
+    app = create_app(tmp_path / "basket.sqlite3")
+    project = app.extensions["parts_store"].import_csv(BOM)
+    response = app.test_client().get(f"/api/export/{project}.csv?basket=1&allow_unreviewed=1")
+    assert response.status_code == 422
+    assert "Choose a supplier part" in response.json["error"]
 
 
 def setup_run(store):

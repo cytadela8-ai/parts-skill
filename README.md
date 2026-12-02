@@ -48,7 +48,7 @@ all interfaces. Mutation-origin checks remain active. Keys remain on the server.
    warnings are separate from agent check outcomes and human approval.
 5. Edit requirements/counts, save replacements, approve, or mark not needed. Changed requirements
    invalidate current validation and approval. Stale worker responses cannot overwrite edits.
-6. Export the enriched CSV, or approve all needed rows before downloading the basket CSV.
+6. Select a BOM under **Project**, then download **Export CSV** or **Basket CSV**.
    **Back up project database** downloads full state, evidence and history. To restore, launch
    with `--database /path/to/downloaded/parts.sqlite3`. A CSV alone cannot restore API evidence.
 
@@ -238,5 +238,10 @@ names are retained; every JLCPCB result uses a distinct prefix:
 Additional JLCPCB columns include Library Type, Parts Total USD, Loading Fee USD, Stock Qty,
 Available Qty, Excess Qty, URL, Manufacturer Part Number, and Validation Uncertainty, all prefixed
 with `JLCPCB `. Reimport restores both suppliers' selection provenance and statuses. CSVs do not
-restore downloaded API evidence; database backups preserve it. **Basket CSV** exports only the
-currently selected supplier and requires approval for every needed row.
+restore downloaded API evidence; database backups preserve it. **Basket CSV** uses the BOM and
+supplier selected when you click it. Accept the warning to include unapproved selections and skip
+needed rows without a supplier part. Rows marked not needed or with zero final quantity are omitted.
+
+The [TME Quick Buy upload guide](https://www.tme.eu/en/help/1753/uploading-products-from-a-file/)
+specifies the product symbol and quantity on each line. The TME basket CSV has two comma-separated
+columns with no header. Use **Export CSV** to keep BOM references.
